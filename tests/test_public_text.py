@@ -34,13 +34,16 @@ MAKERS = [
     _join("gem", "ini"), _join("mis", "tral"), _join("co", "here"),
     _join("deep", "seek"), _join("ll", "ama"), _join("g", "pt-"),
 ]
-# Where a maker name may appear: adapter code and its tests, the price
-# file, adapter fixtures, the README, and the command line and ingest tests
-# that name the adapter format.
+# Where any maker name may appear: adapter code, the price file and adapter
+# fixtures. Everywhere else only two exact forms are accepted: the input
+# format value and the phrase for compatible APIs.
 MAKER_OK = (
-    "agentspend/adapters.py", "agentspend/prices.yaml", "agentspend/cli.py",
-    "README.md", "tests/test_adapters.py", "tests/test_cli.py",
-    "tests/test_ingest.py", "tests/fixtures/",
+    "agentspend/adapters.py", "agentspend/prices.yaml",
+    "tests/test_adapters.py", "tests/fixtures/",
+)
+MAKER_FORMS = re.compile(
+    _join("Open", "AI-compatible") + r"|(?<![\w-])" + _join("open", "ai")
+    + r"(?![\w-])"
 )
 DASHES = [chr(0x2013), chr(0x2014)]
 HOME = [_join("/Us", "ers/"), _join("~", "/")]
@@ -100,9 +103,21 @@ def test_6b_no_assistant_product_names():
     assert hits == []
 
 
+def _maker_hits(rel, text):
+    """Line numbers and words of maker mentions that are not allowed."""
+    if rel.startswith(MAKER_OK):
+        return []
+    hits = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if rel == "README.md" and line.startswith("|"):
+            continue  # the maker table
+        rest = MAKER_FORMS.sub("", line)
+        hits += [(rel, n, w) for w in MAKERS if re.search(re.escape(w), rest, re.I)]
+    return hits
+
+
 def test_6b_maker_names_only_where_allowed():
-    hits = [(rel, w) for rel, t in _texts() if not rel.startswith(MAKER_OK)
-            for w in MAKERS if re.search(re.escape(w), t, re.I)]
+    hits = [h for rel, t in _texts() for h in _maker_hits(rel, t)]
     assert hits == []
 
 
@@ -139,3 +154,16 @@ def test_the_checks_fire_on_bad_text():
     assert SECRETS.search("sk-" + "a" * 24)
     assert _is_emoji(chr(0x1F600)) and not _is_emoji("a")
     assert _word(ASSISTANTS[0]).search("Use " + ASSISTANTS[0].upper())
+
+
+def test_the_maker_check_fires_and_accepts_the_two_forms():
+    fmt = _join("open", "ai")
+    compat = _join("Open", "AI-compatible")
+    other = _join("Anthr", "opic")
+    assert _maker_hits("docs/x.md", "Names " + other + " here.\n") == [("docs/x.md", 1, MAKERS[1])]
+    assert _maker_hits("tests/test_x.py", "ok\n" + fmt + "_cached is odd\n") != []
+    assert _maker_hits("README.md", compat + " usage and " + other + "\n") != []
+    assert _maker_hits("README.md", "| " + other + " | Untested |\n") == []
+    assert _maker_hits("agentspend/adapters.py", other + "\n") == []
+    assert _maker_hits("agentspend/cli.py", "Choose jsonl or " + fmt + ".\n") == []
+    assert _maker_hits("README.md", "Ingest " + compat + " records.\n") == []

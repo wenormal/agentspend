@@ -1,0 +1,1 @@
+{"id":"chatcmpl-test-0003","object":"chat.completion","created":1772615820,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":450,"completion_tokens":60,"total_tokens":510,"prompt_tokens_details":{"cached_tokens":0,"audio_tokens":0}}}

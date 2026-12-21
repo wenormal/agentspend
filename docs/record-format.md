@@ -36,3 +36,24 @@ with `Z`.
 ## Money
 
 Money is `Decimal`, never float. In JSON it is a string.
+
+## Price file
+
+`agentspend/prices.yaml` is the default price table. Rates are per million
+tokens and written as strings so they stay exact. Each row is valid from its
+`effective_from` (ISO date-time, UTC) until a later row for the same model
+takes over. A model with no row at a record's time is reported as unpriced.
+
+```yaml
+currency: USD
+models:
+  - model: example-model
+    maker: example-maker
+    effective_from: "2026-01-01T00:00:00Z"
+    input_per_m: "3.00"
+    output_per_m: "15.00"
+    cache_read_per_m: "0.30"
+    cache_write_per_m: "3.75"
+    source_url: https://example.com/pricing
+    checked: "2026-12-01"
+```

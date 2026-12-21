@@ -1,0 +1,6 @@
+# Price table for agentspend. Rates are per million tokens, written as strings.
+# Add a row for each model you use: see docs/record-format.md for an example row.
+# This file ships with no list prices, so every real model is reported as
+# unpriced and the total says incomplete. Nothing is ever priced at 0.
+currency: USD
+models: []

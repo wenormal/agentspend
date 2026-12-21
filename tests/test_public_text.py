@@ -39,7 +39,7 @@ MAKERS = [
 # format value and the phrase for compatible APIs.
 MAKER_OK = (
     "agentspend/adapters.py", "agentspend/prices.yaml",
-    "tests/test_adapters.py", "tests/fixtures/",
+    "tests/test_adapters.py", "tests/fixtures/", "examples/",
 )
 MAKER_FORMS = re.compile(
     _join("Open", "AI-compatible") + r"|(?<![\w-])" + _join("open", "ai")
@@ -98,8 +98,20 @@ def test_6a_nothing_about_how_the_code_was_written():
     assert hits == []
 
 
+def _assistant_hits(rel, text):
+    """Line numbers and words of assistant product names that are not allowed."""
+    if rel.startswith("examples/"):
+        return []  # recorded samples name the maker that produced them
+    hits = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if rel == "README.md" and line.startswith("|"):
+            continue  # the maker table
+        hits += [(rel, n, w) for w in ASSISTANTS if _word(w).search(line)]
+    return hits
+
+
 def test_6b_no_assistant_product_names():
-    hits = [(rel, w) for rel, t in _texts() for w in ASSISTANTS if _word(w).search(t)]
+    hits = [h for rel, t in _texts() for h in _assistant_hits(rel, t)]
     assert hits == []
 
 
@@ -154,6 +166,16 @@ def test_the_checks_fire_on_bad_text():
     assert SECRETS.search("sk-" + "a" * 24)
     assert _is_emoji(chr(0x1F600)) and not _is_emoji("a")
     assert _word(ASSISTANTS[0]).search("Use " + ASSISTANTS[0].upper())
+
+
+def test_the_assistant_check_allows_only_examples_and_the_table_row():
+    name = ASSISTANTS[0].title()
+    assert _assistant_hits("docs/x.md", "Uses " + name + " here.\n") == [("docs/x.md", 1, ASSISTANTS[0])]
+    assert _assistant_hits("README.md", "Uses " + name + " here.\n") != []
+    assert _assistant_hits("tests/test_x.py", name + "\n") != []
+    assert _assistant_hits("README.md", "| " + name + " | Tested | x |\n") == []
+    assert _assistant_hits("examples/x.jsonl", '{"maker": "' + ASSISTANTS[0] + '"}\n') == []
+    assert _maker_hits("examples/x.jsonl", "Anthr" + "opic\n") == []
 
 
 def test_the_maker_check_fires_and_accepts_the_two_forms():

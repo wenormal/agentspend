@@ -4,7 +4,7 @@ Prices AI agent usage records and reports spend by agent, project, model, day an
 
 [![ci](https://github.com/wenormal/agentspend/actions/workflows/ci.yml/badge.svg)](https://github.com/wenormal/agentspend/actions/workflows/ci.yml) MIT licence. Requires Python 3.10 or newer.
 
-Phase 1 of 3. Version v0.1.0. Early release: the parts listed under Works now are tested; the rest is on the roadmap.
+Phase 1 of 3. Version v0.1.1. Early release: the parts listed under Works now are tested; the rest is on the roadmap.
 
 ## Works now
 
@@ -59,7 +59,7 @@ Next: agentspend report agentspend-demo/records.jsonl --by model
 ## Try it
 
 ```bash
-pip install "git+https://github.com/wenormal/agentspend@v0.1.0"
+pip install "git+https://github.com/wenormal/agentspend@v0.1.1"
 agentspend demo
 ```
 
@@ -118,6 +118,7 @@ One-page summary: [docs/QUICKTEACH.md](docs/QUICKTEACH.md).
 
 | Maker | Status | Tested on |
 |---|---|---|
+| Claude | Tested | Generic JSONL format, 12 recorded calls, claude-opus-5-5, 2026-12-20 |
 | OpenAI-compatible responses | Untested | Contributions welcome. |
 
 ## Limits
@@ -134,12 +135,11 @@ Not in this release:
 
 Run the tests with `make test`. The same command runs in CI on Linux and
 macOS (Python 3.10 and 3.12); the badge at the top shows its state.
-[CLAIMS.md](CLAIMS.md) lists each tested claim with its record id. No
-tested claims yet.
+[CLAIMS.md](CLAIMS.md) lists each tested claim with its record id.
 
 ## Releases
 
-[CHANGELOG.md](CHANGELOG.md), [ROADMAP.md](ROADMAP.md). Latest: v0.1.0.
+[CHANGELOG.md](CHANGELOG.md), [ROADMAP.md](ROADMAP.md). Latest: v0.1.1.
 
 ## Contributing
 

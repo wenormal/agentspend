@@ -6,5 +6,4 @@ README maker table.
 
 | Claim | Record id |
 |---|---|
-
-No tested claims yet.
+| The Tested row in the README maker table: the generic format reads the recorded calls with no rejects and the right token totals | examples/recorded-usage-2026-12-20.jsonl |

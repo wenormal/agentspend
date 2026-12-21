@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parent.parent
 README = ROOT / "README.md"
 CLAIMS = ROOT / "CLAIMS.md"
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 
 
 def section(text, title):
@@ -42,6 +43,10 @@ def problems(readme_text, claims_text):
         if status != "Tested":
             continue
         listed = {t for t in ID.findall(tested_on) if t in known}
+        # A record id may also be named by its recording date: the id
+        # examples/recorded-usage-<date>.jsonl matches a row that shows <date>.
+        listed |= {d for d in DATE.findall(tested_on)
+                   if any(k.startswith("examples/") and d in k for k in known)}
         if not listed:
             out.append(f"{maker}: Tested without a record id listed in CLAIMS.md")
     if "several model makers" in readme_text:
@@ -54,10 +59,13 @@ def test_shipped_readme_is_quiet():
                     CLAIMS.read_text(encoding="utf-8")) == []
 
 
-def test_shipped_table_has_the_one_untested_row():
+def test_shipped_table_has_the_tested_row_first_then_the_untested_row():
     rows = table_rows(section(README.read_text(encoding="utf-8"), "Maker support"))
-    assert len(rows) == 1 and rows[0][0]
-    assert rows[0][1:] == ["Untested", "Contributions welcome."]
+    assert len(rows) == 2 and rows[0][0] and rows[1][0]
+    assert rows[0][1] == "Tested"
+    assert rows[0][2].startswith("Generic JSONL format, 12 recorded calls, ")
+    assert rows[0][2].endswith(", 2026-12-20")
+    assert rows[1][1:] == ["Untested", "Contributions welcome."]
 
 
 def test_header_is_maker_status_tested_on():
@@ -81,6 +89,17 @@ def test_fires_on_tested_without_a_record():
 
 def test_quiet_on_tested_with_a_listed_record():
     assert problems(FIRE_README, CLAIMS_ONE) == []
+
+
+CLAIMS_SAMPLE = ("| Claim | Record id |\n|---|---|\n"
+                 "| Sample reads | examples/recorded-usage-2026-12-20.jsonl |\n")
+
+
+def test_quiet_on_tested_row_whose_record_is_named_by_its_date():
+    readme = FIRE_README.replace("rec-1", "12 recorded calls, 2026-12-20")
+    assert problems(readme, CLAIMS_SAMPLE) == []
+    assert problems(readme.replace("2026-12-20", "2026-12-19"), CLAIMS_SAMPLE)
+    assert problems(readme, CLAIMS_EMPTY)
 
 
 def test_fires_on_the_banned_phrase():

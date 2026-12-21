@@ -200,6 +200,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         args = _build_parser().parse_args(argv)
         handler = {"ingest": _cmd_ingest, "report": _cmd_report, "demo": _cmd_demo}
         return handler[args.command](args)
+    except SystemExit as exc:  # argparse: --help, --version, usage errors
+        return exc.code if isinstance(exc.code, int) else EXIT_USAGE
     except CliError as exc:
         print(f"agentspend: error: {exc}", file=sys.stderr)
         return exc.code

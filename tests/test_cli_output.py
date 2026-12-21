@@ -78,8 +78,8 @@ def test_demo_by_agent_table(demo):
     assert "Spend by agent (USD)" in lines
     header = next(l for l in lines if l.startswith("  Agent"))
     assert header.split() == ["Agent", "Spend", "Share", "Records"]
-    total = next(l for l in lines if l.strip().startswith("Total "))
-    assert total.split()[2] == "100.0%" and total.split()[3] == "4,000"
+    total = next(l for l in lines if l.startswith("  Total "))
+    assert total.split()[2:] == ["100.0%", "4,000"]
     rows = [l for l in lines if l.split()[:1] and l.split()[0] in
             {"planner", "reviewer", "triage", "summariser"}]
     assert len(rows) == 4

@@ -1,0 +1,141 @@
+"""Public text rules over every file in the repository.
+
+6a: nothing about how the code was written.
+6b: no AI assistant product names; maker names only where allowed.
+6c: no home paths, host names, private addresses, emails or keys.
+6d: no em or en dashes, no emoji.
+Word lists are built from parts so this file does not trip its own rules.
+"""
+
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _join(*parts):
+    return "".join(parts)
+
+
+PHRASES_6A = [
+    _join("gener", "ated"), _join("built", " with"), _join("made", " with"),
+    _join("written", " with"), _join("assis", "ted"), _join("co-", "authored"),
+    _join("AI-", "gener", "ated"),
+]
+ASSISTANTS = [
+    _join("cla", "ude"), _join("chat", "gpt"), _join("co", "pilot"),
+    _join("co", "dex"),
+]
+MAKERS = [
+    _join("open", "ai"), _join("anthr", "opic"), _join("goo", "gle"),
+    _join("gem", "ini"), _join("mis", "tral"), _join("co", "here"),
+    _join("deep", "seek"), _join("ll", "ama"), _join("g", "pt-"),
+]
+# Where a maker name may appear: adapter code and its tests, the price
+# file, adapter fixtures, the README, and the command line and ingest tests
+# that name the adapter format.
+MAKER_OK = (
+    "agentspend/adapters.py", "agentspend/prices.yaml", "agentspend/cli.py",
+    "README.md", "tests/test_adapters.py", "tests/test_cli.py",
+    "tests/test_ingest.py", "tests/fixtures/",
+)
+DASHES = [chr(0x2013), chr(0x2014)]
+HOME = [_join("/Us", "ers/"), _join("~", "/")]
+EMAIL = re.compile(r"[\w.+-]+@[\w-]+(\.[A-Za-z]{2,})+\b")
+PRIVATE_NET = re.compile(
+    r"\b(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}"
+    r"|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|127\.0\.0\.1)\b"
+)
+HOSTS = re.compile(r"\b[\w-]+\.(local|lan|internal|home|corp)\b", re.I)
+SECRETS = re.compile(
+    r"(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_\w{20,}"
+    r"|AKIA[0-9A-Z]{16}|xox[bp]-[\w-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY)"
+)
+
+
+def _files():
+    try:
+        out = subprocess.run(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
+            cwd=ROOT, capture_output=True, text=True, check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("not a git checkout")
+    return sorted(p for p in out.splitlines() if (ROOT / p).is_file())
+
+
+def _texts():
+    for rel in _files():
+        try:
+            yield rel, (ROOT / rel).read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+
+
+def _is_emoji(ch):
+    o = ord(ch)
+    return (o >= 0x1F000 or 0x2600 <= o <= 0x27BF or 0x2B00 <= o <= 0x2BFF
+            or o in (0xFE0F, 0x200D))
+
+
+def _word(w):
+    return re.compile(r"\b" + re.escape(w) + r"\b", re.I)
+
+
+def test_there_are_files_to_scan():
+    assert len(_files()) > 20
+
+
+def test_6a_nothing_about_how_the_code_was_written():
+    hits = [(rel, p) for rel, t in _texts() for p in PHRASES_6A
+            if re.search(re.escape(p), t, re.I)]
+    assert hits == []
+
+
+def test_6b_no_assistant_product_names():
+    hits = [(rel, w) for rel, t in _texts() for w in ASSISTANTS if _word(w).search(t)]
+    assert hits == []
+
+
+def test_6b_maker_names_only_where_allowed():
+    hits = [(rel, w) for rel, t in _texts() if not rel.startswith(MAKER_OK)
+            for w in MAKERS if re.search(re.escape(w), t, re.I)]
+    assert hits == []
+
+
+def test_6c_no_home_paths():
+    hits = [(rel, h) for rel, t in _texts() for h in HOME if h in t]
+    assert hits == []
+
+
+def test_6c_no_private_addresses_hosts_emails_or_keys():
+    hits = []
+    for rel, t in _texts():
+        for name, rx in (("net", PRIVATE_NET), ("host", HOSTS),
+                         ("email", EMAIL), ("key", SECRETS)):
+            if rx.search(t):
+                hits.append((rel, name))
+    assert hits == []
+
+
+def test_6d_no_dashes_and_no_emoji():
+    hits = []
+    for rel, t in _texts():
+        if any(d in t for d in DASHES):
+            hits.append((rel, "dash"))
+        if any(_is_emoji(c) for c in t):
+            hits.append((rel, "emoji"))
+    assert hits == []
+
+
+def test_the_checks_fire_on_bad_text():
+    assert EMAIL.search(_join("write to someone", "@", "example.com"))
+    assert not EMAIL.search(_join("pip install pkg", "@", "v0.1.0"))
+    assert PRIVATE_NET.search(_join("host 192.", "168.1.20"))
+    assert HOSTS.search(_join("box", ".local"))
+    assert SECRETS.search("sk-" + "a" * 24)
+    assert _is_emoji(chr(0x1F600)) and not _is_emoji("a")
+    assert _word(ASSISTANTS[0]).search("Use " + ASSISTANTS[0].upper())

@@ -48,7 +48,7 @@ def test_currency_default_usd():
 def test_bundled_table_prices_nothing():
     table = load_prices(default_prices_path())
     assert table.rows == []
-    for model in ("gpt-x", "demo-large", "demo-large"):
+    for model in ("model-x", "demo-large", "other-model"):
         with pytest.raises(PriceError):
             table.cost(rec(CHANGE, model=model))
 

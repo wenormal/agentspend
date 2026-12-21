@@ -50,7 +50,7 @@ def test_cache_fields_are_not_zero_filled():
 
 def test_demo_prices_shape():
     assert DEMO_PRICES["currency"] == "USD"
-    rows = DEMO_PRICES["prices"]
+    rows = DEMO_PRICES["models"]
     large = [r for r in rows if r["model"] == "demo-large"]
     assert len({r["effective_from"] for r in large}) == 2
     assert any(r["model"] == "demo-small" for r in rows)

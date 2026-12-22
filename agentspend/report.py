@@ -229,12 +229,13 @@ def collect(
             ledger_last = rec.ts
         day = rec.ts.astimezone(timezone.utc).date()
         inside = (since is None or day >= since) and (until is None or day <= until)
-        matches = [
+        # Nothing is built for a record when there are no caps.
+        matches = () if not capped else [
             (kind, getattr(rec, kind), name)
             for kind, names in capped.items()
             for name in names.get(getattr(rec, kind).strip().casefold(), ())
         ]
-        counted = any(own == name for _, own, name in matches)
+        counted = bool(matches) and any(own == name for _, own, name in matches)
         quote = None
         if prices is not None and (inside or counted):
             try:
@@ -278,7 +279,10 @@ def collect(
             priced_n += 1
             total += cost
             unsplit += quote.low != quote.high
-            used.setdefault(id(quote.row), [quote.row, 0])[1] += 1
+            use = used.get(id(quote.row))
+            if use is None:
+                use = used[id(quote.row)] = [quote.row, 0]
+            use[1] += 1
         if rec.task_id:
             task = tasks.get(rec.task_id)
             if task is None:

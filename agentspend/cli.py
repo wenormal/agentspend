@@ -1,4 +1,4 @@
-"""Command line: ingest, report, demo, budget check.
+"""Command line: ingest, report, html, demo, budget check.
 
 Results go to stdout. Errors and warnings go to stderr, each line starting
 ``agentspend:``. Exit codes: 0 ok, 1 a check failed or an internal error,
@@ -16,12 +16,14 @@ from __future__ import annotations
 import argparse
 import contextlib
 import importlib.resources
+import os
+import re
 import shlex
 import signal
 import sys
 import threading
-from datetime import date
-from decimal import ROUND_DOWN, Decimal
+from datetime import date, datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Sequence
 
@@ -30,10 +32,14 @@ from agentspend.adapters import ADAPTERS
 from agentspend.fmt import one_line
 from agentspend.money import exact
 from agentspend.ingest import (
-    IngestError, ingest, read_records, read_summary, summary_lines,
+    OLD_SUMMARY_NAME, IngestError, _own_file, _same, _Staged, ingest, read_records,
+    read_summary, summary_lines, summary_path,
 )
+from agentspend.html import render_html
 from agentspend.ledger import Ledger
-from agentspend.price import PriceFileError, PriceTable, load_prices
+from agentspend.price import (
+    PriceFileError, PriceTable, default_prices_path, load_prices,
+)
 from agentspend.synth import DEMO_PRICES, generate
 from agentspend.types import LedgerError, RejectedLine
 
@@ -84,6 +90,19 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="rows to show; the rest become Other (N). Default 20")
     r.add_argument("--prices", metavar="PATH", help="price file (default: packaged)")
 
+    h = sub.add_parser("html", help="write the report as one HTML page")
+    h.add_argument("records", help="a records file written by ingest")
+    h.add_argument("-o", "--out", metavar="FILE",
+                   help="page to write (default: agentspend-YYYY-MM-DD.html)")
+    h.add_argument("--prices", metavar="PATH", help="price file (default: packaged)")
+    h.add_argument("--budgets", metavar="PATH", help="budgets file (default: none)")
+    h.add_argument("--since", metavar="YYYY-MM-DD", help="first day, inclusive, UTC")
+    h.add_argument("--until", metavar="YYYY-MM-DD", help="last day, inclusive, UTC")
+    h.add_argument("--as-of", metavar="TIME",
+                   help="report time as YYYY-MM-DDTHH:MM:SSZ (default: now)")
+    h.add_argument("--stale-after", default="7", metavar="DAYS",
+                   help="age of the newest record that is warned about (default: 7)")
+
     d = sub.add_parser("demo", help="write synthetic data and print its report")
     d.add_argument("--out", default="agentspend-demo", metavar="DIR",
                    help="folder to write (default: agentspend-demo)")
@@ -127,6 +146,13 @@ def _parse_date(text: str | None) -> date | None:
         return date.fromisoformat(text)
     except ValueError:
         raise CliError(f'bad date "{text}". Use YYYY-MM-DD.') from None
+
+
+def _period(args: argparse.Namespace) -> tuple[date | None, date | None]:
+    since, until = _parse_date(args.since), _parse_date(args.until)
+    if since and until and since > until:
+        raise CliError("--since is after --until. Swap the two dates.")
+    return since, until
 
 
 class _Stopped(BaseException):
@@ -200,18 +226,10 @@ def _print_report(
     records_path: Path, by: str, since, until, limit, table: PriceTable, prices_name: str,
     show_table: bool = True,
 ) -> None:
-    try:
+    with _reading(records_path):
         summary = report.summarize(
             read_records(records_path), by, since, until, table
         )
-    except RejectedLine as exc:
-        raise CliError(
-            f"{records_path.name} is not a clean records file "
-            f"({one_line(str(exc))}). Run ingest with another output name: "
-            f"{_clean_command(records_path)}"
-        )
-    except LedgerError as exc:
-        raise CliError(f"cannot read ledger: {exc}. Check the file.")
     lines = report.render(
         summary,
         ledger_name=records_path.name,
@@ -223,15 +241,28 @@ def _print_report(
     print("\n".join(lines))
 
 
+@contextlib.contextmanager
+def _reading(records_path: Path):
+    """Turn what reading a records file can raise into one error line."""
+    try:
+        yield
+    except RejectedLine as exc:
+        raise CliError(
+            f"{records_path.name} is not a clean records file "
+            f"({one_line(str(exc))}). Run ingest with another output name: "
+            f"{_clean_command(records_path)}"
+        )
+    except LedgerError as exc:
+        raise CliError(f"cannot read ledger: {exc}. Check the file.")
+
+
 def _cmd_report(args: argparse.Namespace) -> int:
     path = Path(args.records)
     if not path.is_file():
         raise CliError(f"ledger not found: {args.records}")
     if args.by is not None and args.by not in report.BY_KEYS:
         raise CliError(f"--by must be one of {', '.join(report.BY_KEYS)}")
-    since, until = _parse_date(args.since), _parse_date(args.until)
-    if since and until and since > until:
-        raise CliError("--since is after --until. Swap the two dates.")
+    since, until = _period(args)
     if args.limit is not None and args.limit < 1:
         raise CliError("--limit must be 1 or more. Pass a whole number such as 10.")
     table, name = _load_prices(args.prices)
@@ -290,6 +321,96 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _load_budgets(path: str) -> budget.Budgets:
+    if not Path(path).is_file():
+        raise CliError(f"budgets file not found: {path}")
+    try:
+        return budget.load_budgets(path)
+    except budget.BudgetFileError as exc:
+        raise CliError(f"budgets file is not usable: {exc.reason}") from None
+
+
+def _as_of(text: str) -> datetime:
+    try:
+        if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", text, re.ASCII):
+            raise ValueError
+        return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        raise CliError(f'bad time "{text}". Use YYYY-MM-DDTHH:MM:SSZ.') from None
+
+
+def _days(text: str) -> int:
+    try:
+        if not re.fullmatch(r"[0-9]+", text):
+            raise ValueError
+        return int(text)
+    except ValueError:
+        raise CliError("--stale-after must be a whole number of days, 0 or more.") from None
+
+
+def _check_out(out: Path, records: Path, inputs: Sequence[Path]) -> None:
+    """Refuse to write the page over what it is made from or what ingest keeps."""
+    real = os.path.realpath(out)
+    kept = (
+        records, *inputs, summary_path(records),
+        records.parent / f"{records.stem}.rejects.jsonl",
+        records.parent / OLD_SUMMARY_NAME,
+    )
+    if (_own_file(out.name) or _own_file(Path(real).name)
+            or any(real == os.path.realpath(k) or _same(out, k) for k in kept)):
+        raise CliError(f"-o names an input or a file of ingest: {out}. Choose another name.")
+    if os.path.exists(out) and not os.path.isfile(out):
+        raise CliError(f"cannot write {out}: not a plain file")
+
+
+def _cmd_html(args: argparse.Namespace) -> int:
+    path = Path(args.records)
+    if not path.is_file():
+        raise CliError(f"ledger not found: {args.records}")
+    since, until = _period(args)
+    stale_after = _days(args.stale_after)
+    if args.as_of is None:
+        as_of = datetime.now(timezone.utc).replace(microsecond=0)
+    else:
+        as_of = _as_of(args.as_of)
+    budgets = None if args.budgets is None else _load_budgets(args.budgets)
+    table, prices_name = _load_prices(args.prices)
+    out = Path(args.out if args.out is not None
+               else f"agentspend-{as_of.date().isoformat()}.html")
+    inputs = [Path(args.prices) if args.prices else default_prices_path()]
+    if args.budgets is not None:
+        inputs.append(Path(args.budgets))
+    _check_out(out, path, inputs)
+    try:
+        with _reading(path):
+            collected = report.collect(
+                read_records(path), table, since, until, budgets=budgets
+            )
+    except budget.CurrencyError as exc:
+        raise CliError(str(exc)) from None
+    text = render_html(
+        collected, ledger_name=path.name, prices_name=prices_name,
+        ingest=read_summary(path), as_of=as_of, as_of_given=args.as_of is not None,
+        stale_after=stale_after, budgets_given=budgets is not None,
+    )
+    page = _Staged(out)
+    try:
+        page.write(text)
+        page.close()
+        page.commit()
+    except OSError as exc:
+        raise CliError(f"cannot write {out}: {exc.strerror or exc}") from None
+    finally:
+        page.discard()
+    s = collected.summary("agent")
+    held = fmt.plural(s.records, "record", "records")
+    if s.ledger_records:
+        lo, hi = report.period(s)
+        held += f", {lo.isoformat()} to {hi.isoformat()} UTC"
+    print(f"Wrote {one_line(str(out))} ({held}).")
+    return EXIT_OK
+
+
 def _warn(notes: Sequence[str]) -> None:
     for note in notes:
         print(f"agentspend: warning: {note}", file=sys.stderr)
@@ -299,13 +420,7 @@ def _check_notes(records_path: Path, answer: budget.Verdict) -> list[str]:
     """What a budget check did not count, one line each."""
     notes = []
     if answer.others:
-        n = sum(count for _, count in answer.others)
-        under = ", ".join(f'"{one_line(other)}"' for other, _ in answer.others)
-        notes.append(
-            f"{fmt.plural(n, 'record', 'records')} of {answer.month} under {under} "
-            f"{'is' if n == 1 else 'are'} not counted for "
-            f'"{one_line(answer.name)}"'
-        )
+        notes.append(budget.others_note(answer, lambda t: f'"{one_line(t)}"'))
     summary = read_summary(records_path)
     if summary is not None and not report.readable(summary):
         notes.append(
@@ -328,7 +443,7 @@ def _percent_used(spent: Decimal, cap: Decimal) -> Decimal | None:
     """The percent of the cap that is used, from the warning mark on."""
     if not budget.at_warning_mark(spent, cap):
         return None
-    return (spent * 100 / cap).quantize(Decimal("0.1"), rounding=ROUND_DOWN)
+    return budget.percent_used(spent, cap)
 
 
 def _cmd_budget(args: argparse.Namespace) -> int:
@@ -347,12 +462,7 @@ def _cmd_budget(args: argparse.Namespace) -> int:
         month = budget.parse_month(args.month)
     except ValueError as exc:
         raise CliError(str(exc)) from None
-    if not Path(args.budgets).is_file():
-        raise CliError(f"budgets file not found: {args.budgets}")
-    try:
-        budgets = budget.load_budgets(args.budgets)
-    except budget.BudgetFileError as exc:
-        raise CliError(f"budgets file is not usable: {exc.reason}") from None
+    budgets = _load_budgets(args.budgets)
     path = Path(args.records)
     if not path.is_file():
         raise CliError(f"ledger not found: {args.records}")
@@ -400,7 +510,7 @@ def _run(argv: Sequence[str] | None) -> int:
     try:
         args = _build_parser().parse_args(argv)
         handler = {"ingest": _cmd_ingest, "report": _cmd_report, "demo": _cmd_demo,
-                   "budget": _cmd_budget}
+                   "budget": _cmd_budget, "html": _cmd_html}
         return handler[args.command](args)
     except SystemExit as exc:  # argparse: --help, --version, usage errors
         return exc.code if isinstance(exc.code, int) else EXIT_USAGE

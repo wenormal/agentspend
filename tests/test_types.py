@@ -94,3 +94,43 @@ def test_missing_required_field_is_rejected():
     del data["model"]
     with pytest.raises(ValueError):
         Record.from_dict(data)
+
+
+def test_one_hour_count_round_trips_after_cache_write():
+    rec = make(cache_write_tokens=900, cache_write_1h_tokens=400)
+    keys = list(rec.to_dict())
+    assert keys[keys.index("cache_write_tokens") + 1] == "cache_write_1h_tokens"
+    back = Record.from_json_line(rec.to_json_line())
+    assert back == rec and back.cache_write_1h_tokens == 400
+    for edge in (0, 900):
+        rec = make(cache_write_tokens=900, cache_write_1h_tokens=edge)
+        assert Record.from_json_line(rec.to_json_line()).cache_write_1h_tokens == edge
+
+
+def test_one_hour_count_stays_null():
+    data = json.loads(make(cache_write_tokens=900).to_json_line())
+    assert data["cache_write_1h_tokens"] is None
+    assert Record.from_dict(data).cache_write_1h_tokens is None
+    del data["cache_write_1h_tokens"]
+    assert Record.from_dict(data).cache_write_1h_tokens is None
+
+
+@pytest.mark.parametrize("write, part", [
+    (900, -1),      # below zero
+    (900, 901),     # above cache_write_tokens
+    (None, 0),      # present while cache_write_tokens is null
+    (None, 5),
+    (900, 1.5),     # not a whole number
+    (900, True),
+])
+def test_bad_one_hour_count_is_refused(write, part):
+    data = json.loads(make(cache_write_tokens=write).to_json_line())
+    data["cache_write_1h_tokens"] = part
+    with pytest.raises(ValueError, match="cache_write_1h_tokens"):
+        Record.from_dict(data)
+
+
+@pytest.mark.parametrize("write, part", [(900, -1), (900, 901), (None, 5)])
+def test_bad_split_is_refused_when_built_in_code(write, part):
+    with pytest.raises(ValueError):
+        make(cache_write_tokens=write, cache_write_1h_tokens=part)

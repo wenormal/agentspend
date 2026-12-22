@@ -202,3 +202,28 @@ def test_synthetic_footer_only_when_all_records_are_synthetic():
         return "\n".join(report.render(s, ledger_name="r", prices_name="prices.yaml"))
     assert report.SYNTHETIC_NOTE in footer([rec(syn=True)])
     assert report.SYNTHETIC_NOTE not in footer([rec(syn=True), rec()])
+
+
+def test_unsplit_cache_writes_line_shows_a_count_and_is_absent_at_zero():
+    prices = PriceTable.from_dict({"models": [{
+        "model": "m-priced", "maker": "demo",
+        "effective_from": "2026-01-01T00:00:00Z",
+        "input_per_m": "1.00", "output_per_m": "2.00",
+        "cache_read_per_m": "0.10", "cache_write_per_m": "1.25",
+        "cache_write_1h_per_m": "2.00",
+        "source_url": "synthetic", "checked": "2026-12-01",
+    }]})
+
+    def lines(recs):
+        s = report.summarize(recs, "agent", prices=prices)
+        return s, report.render(s, ledger_name="r", prices_name="prices.yaml")
+
+    s, out = lines([rec(cw=10), rec(cw=10), rec(cw=0), rec(), rec(model="m-new", cw=10)])
+    assert s.cache_writes_unsplit == 2
+    at = out.index("  cache_writes_unsplit: 2")
+    before = " ".join(" ".join(out[:at]).split())
+    assert before.endswith("(m-new, 1 record; their cost is not in the total)")
+    assert out[at + 1] == "    (priced at the 5-minute rate, so the total may be low)"
+    s, out = lines([rec(cw=0), rec()])
+    assert s.cache_writes_unsplit == 0
+    assert "cache_writes_unsplit" not in "\n".join(out)

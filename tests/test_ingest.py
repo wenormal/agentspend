@@ -172,3 +172,26 @@ def test_missing_input_is_a_ledger_error(tmp_path):
         ingest(tmp_path / "nope.jsonl", "jsonl", tmp_path / "records.jsonl")
     with pytest.raises(LedgerError):
         ingest(GENERIC, "nosuch", tmp_path / "records.jsonl")
+
+
+def test_bad_cache_write_split_is_rejected_with_its_line_number(tmp_path):
+    def line(call_id, write, part):
+        return json.dumps({
+            "call_id": call_id, "ts": "2026-03-04T09:15:00Z", "agent": "a",
+            "project": "p", "task_id": "t", "maker": "m", "model": "m1",
+            "input_tokens": 1, "output_tokens": 1,
+            "cache_write_tokens": write, "cache_write_1h_tokens": part,
+        })
+
+    src = tmp_path / "in.jsonl"
+    src.write_text("\n".join([
+        line("ok", 10, 4), line("above", 10, 11), line("below", 10, -1),
+        line("alone", None, 1),
+    ]) + "\n")
+    out = tmp_path / "records.jsonl"
+    result = ingest(src, "jsonl", out)
+    assert (result.records_written, result.rejected) == (1, 3)
+    assert [r["line"] for r in rejects(out)] == [2, 3, 4]
+    assert all(r["reason"].startswith("bad value: cache_write_1h_tokens")
+               for r in rejects(out))
+    assert json.loads(out.read_text())["cache_write_1h_tokens"] == 4

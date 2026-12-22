@@ -7,13 +7,15 @@ prompt (input + cache read + cache write) is above it.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from agentspend.fmt import one_line
 from agentspend.types import PriceError, Record, _parse_ts
+from agentspend.yamlread import RepeatedKey, YamlError, read_yaml
 
 _MILLION = Decimal(1_000_000)
 _RATE_FIELDS = ("input_per_m", "output_per_m", "cache_read_per_m", "cache_write_per_m")
@@ -36,6 +38,12 @@ class PriceRow:
     checked: date
     cache_write_1h_per_m: Decimal | None = None
     prompt_over: int | None = None
+
+
+def _known_keys(data: dict, allowed: tuple[str, ...]) -> None:
+    for key in data:
+        if key not in allowed:
+            raise ValueError(f"unknown key: {one_line(str(key))}")
 
 
 def _rate(value: Any, name: str) -> Decimal:
@@ -94,6 +102,8 @@ def _prompt(record: Record) -> int:
 def _row(raw: Any) -> PriceRow:
     if not isinstance(raw, dict):
         raise ValueError("each row must be a mapping")
+    # A misspelled key would leave its price out without a word.
+    _known_keys(raw, _ROW_KEYS)
     for key in ("model", "maker", "effective_from", "source_url", "checked", *_RATE_FIELDS):
         if key not in raw or raw[key] is None:
             raise ValueError(f"missing field: {key}")
@@ -113,6 +123,9 @@ def _row(raw: Any) -> PriceRow:
         ),
         prompt_over=_prompt_over(raw.get("prompt_over")),
     )
+
+
+_ROW_KEYS = tuple(f.name for f in fields(PriceRow))
 
 
 class PriceTable:
@@ -136,6 +149,7 @@ class PriceTable:
     def _build(cls, d: Any) -> "PriceTable":
         if not isinstance(d, dict):
             raise ValueError("top level must be a mapping with a models list")
+        _known_keys(d, ("currency", "models"))
         currency = d.get("currency", "USD")
         if not isinstance(currency, str) or not currency:
             raise ValueError("currency must be a non-empty string")
@@ -258,17 +272,16 @@ def default_prices_path() -> Path:
 
 def load_prices(path: str | Path) -> PriceTable:
     """Read a price file. A missing or bad file raises PriceFileError naming it."""
-    import yaml
-
     name = str(path)
     try:
-        text = Path(path).read_text(encoding="utf-8")
-    except OSError as exc:
-        raise PriceFileError(f"{name}: cannot read price file ({exc.strerror})") from None
-    try:
-        data = yaml.safe_load(text)
-    except yaml.YAMLError:
-        raise PriceFileError(f"{name}: not valid YAML") from None
+        data = read_yaml(path)
+    except RepeatedKey as exc:
+        row = ""
+        if exc.where[:1] == ("models",) and len(exc.where) > 1:
+            row = f"models row {exc.where[1] + 1}: "
+        raise PriceFileError(f"{name}: {row}{exc}") from None
+    except YamlError as exc:
+        raise PriceFileError(f"{name}: {exc}") from None
     if data is None:
         data = {}
     return PriceTable.from_dict(data, source=name)

@@ -148,3 +148,10 @@ def test_record_after_a_line_with_no_end_starts_a_new_line(tmp_path):
     ledger(path).record(rec())
     assert len(path.read_text().splitlines()) == 3
     assert len(list(read_records(path))) == 3
+
+
+def test_a_name_that_differs_only_by_case_raises(tmp_path):
+    book = Ledger(tmp_path / "records.jsonl", PRICES, CAPS)
+    book.record(rec())
+    with pytest.raises(LedgerError, match='but there is one for "planner"'):
+        book.check_budget(agent="Planner")

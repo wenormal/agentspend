@@ -14,14 +14,18 @@ from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from agentspend.fmt import one_line
 from agentspend.price import PriceTable
 from agentspend.types import PriceError, Record
+from agentspend.yamlread import RepeatedKey, YamlError, read_yaml
 
 _KINDS = ("agent", "project")
 _CAP = re.compile(r"[0-9]+(\.[0-9]+)?")
 _MONTH = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
 _CENT = Decimal("0.01")
 _FINE = Decimal("0.0001")
+# Decimals a yes may use to show that something is left.
+_PLACES = (2, 4, 6, 8, 10, 12)
 
 
 class BudgetFileError(ValueError):
@@ -58,7 +62,9 @@ class Verdict:
     cap, spent and spent_high are None when no cap is set: the records are not
     read then. spent is the priced spend only, with cache writes that have no
     split at the lower price; spent_high has them at the higher price. reason
-    is one line of plain words.
+    is one line of plain words. others holds (name, records) for records of
+    the month under a name that differs from the asked one only by case or by
+    blanks at its ends. They are not counted.
     """
 
     allowed: bool | None
@@ -70,41 +76,24 @@ class Verdict:
     estimate: Decimal
     unpriced: Unpriced
     reason: str
+    others: tuple[tuple[str, int], ...] = ()
 
 
-def one_line(text: str) -> str:
-    """text with every control or line break character made a space."""
-    return "".join(c if c.isprintable() else " " for c in text)
+def blank_name(label: str, name: str) -> str:
+    """The reason a name with a blank at an end is refused."""
+    return f'{label} has a blank at its start or end: "{one_line(name)}"'
 
 
-def _read_yaml(path: str) -> Any:
-    import yaml
-
-    class Loader(yaml.SafeLoader):
-        # A repeated key would silently replace a cap or the whole list.
-        def construct_mapping(self, node, deep=False):
-            seen = set()
-            for key, _ in node.value:
-                if isinstance(key, yaml.ScalarNode):
-                    if key.value in seen:
-                        raise BudgetFileError(
-                            path, f"key given twice: {one_line(key.value)}"
-                        )
-                    seen.add(key.value)
-            return super().construct_mapping(node, deep=deep)
-
+def _read_budgets_yaml(path: str) -> Any:
     try:
-        text = Path(path).read_text(encoding="utf-8")
-    except OSError as exc:
-        raise BudgetFileError(path, f"cannot read file ({exc.strerror})") from None
-    except UnicodeDecodeError:
-        raise BudgetFileError(path, "not valid UTF-8") from None
-    try:
-        return yaml.load(text, Loader=Loader)
-    except BudgetFileError:
-        raise
-    except (yaml.YAMLError, ValueError, RecursionError):
-        raise BudgetFileError(path, "not valid YAML") from None
+        return read_yaml(path)
+    except RepeatedKey as exc:
+        where = ""
+        if exc.where[:1] == ("budgets",) and len(exc.where) > 1:
+            where = f"entry {exc.where[1] + 1}: "
+        raise BudgetFileError(path, f"{where}{exc}") from None
+    except YamlError as exc:
+        raise BudgetFileError(path, str(exc)) from None
 
 
 def _known_keys(path: str, data: dict, allowed: tuple[str, ...], where: str) -> None:
@@ -116,7 +105,7 @@ def _known_keys(path: str, data: dict, allowed: tuple[str, ...], where: str) -> 
 def load_budgets(path: str | Path) -> Budgets:
     """Read a budgets file. A missing or bad file raises BudgetFileError."""
     path = str(path)
-    data = _read_yaml(path)
+    data = _read_budgets_yaml(path)
     if not isinstance(data, dict):
         raise BudgetFileError(path, "top level must hold currency and budgets")
     _known_keys(path, data, ("currency", "budgets"), "")
@@ -139,6 +128,8 @@ def load_budgets(path: str | Path) -> Budgets:
         name = entry[kind]
         if not isinstance(name, str) or not name:
             raise BudgetFileError(path, where + f"{kind} must be a name")
+        if name != name.strip():
+            raise BudgetFileError(path, where + blank_name(kind, name))
         cap = entry.get("monthly_cap")
         if not isinstance(cap, str) or not _CAP.fullmatch(cap) or Decimal(cap) <= 0:
             raise BudgetFileError(
@@ -211,9 +202,12 @@ def _refusal(spent: Decimal, cap: Decimal, estimate: Decimal, currency: str) -> 
 def _room(spent: Decimal, cap: Decimal, estimate: Decimal, currency: str) -> str:
     """The line for a yes: what is spent and what is left."""
     fine = _needs_fine(spent, cap, estimate, cap - spent - estimate)
-    s, c, e, left = _rounded(spent, cap, estimate, _FINE if fine else _CENT)
-    if not fine and left <= 0:
-        s, c, e, left = _rounded(spent, cap, estimate, _FINE)
+    for places in _PLACES[1 if fine else 0:]:
+        s, c, e, left = _rounded(spent, cap, estimate, Decimal(1).scaleb(-places))
+        if left > 0:
+            break
+    else:
+        s, c, e, left = spent, cap, estimate, cap - spent - estimate
     head = f"spent {s:,f} of {c:,f} {currency}"
     if estimate:
         return f"{head}, this call {e:,f}, left after it {left:,f}"
@@ -251,7 +245,8 @@ def check(
     """Decide whether one agent or one project may spend estimate more.
 
     A record with cache writes and no split has a low and a high cost. In
-    order: no cap for the name is a yes; low spend at or over the cap is a no;
+    order: no cap for the name, but one that differs only by case, cannot be
+    decided; no cap for the name is a yes; low spend at or over the cap is a no;
     any record of the name in the month with no price means it cannot be
     decided; low spend plus estimate at or over the cap is a no; high spend
     plus estimate at or over the cap cannot be decided; else yes. records is
@@ -262,6 +257,8 @@ def check(
     kind, name = ("agent", agent) if agent is not None else ("project", project)
     if not name:
         raise ValueError(f"{kind} must be a name")
+    if name != name.strip():
+        raise ValueError(blank_name(kind, name))
     estimate = parse_estimate(estimate)
     month = parse_month(month)
     if budgets.currency != prices.currency:
@@ -271,14 +268,30 @@ def check(
         )
     cap = budgets.caps.get((kind, name))
     if cap is None:
+        close = sorted(
+            other for k, other in budgets.caps
+            if k == kind and other.casefold() == name.casefold()
+        )
+        if close:
+            return Verdict(
+                None, name, month, None, None, None, estimate, Unpriced(),
+                f'no cap for "{one_line(name)}", but there is one for '
+                f'"{one_line(close[0])}". Use the exact name.',
+            )
         return Verdict(True, name, month, None, None, None, estimate, Unpriced(),
                        f"no cap is set for {one_line(name)}")
 
     spent = spent_high = Decimal(0)
     count = unsplit = 0
     models: set[str] = set()
+    others: dict[str, int] = {}
     for rec in records:
-        if getattr(rec, kind) != name or _month_of(rec.ts) != month:
+        own = getattr(rec, kind)
+        if own != name:
+            if own.strip().casefold() == name.casefold() and _month_of(rec.ts) == month:
+                others[own] = others.get(own, 0) + 1
+            continue
+        if _month_of(rec.ts) != month:
             continue
         try:
             low, high = prices.cost_range(rec)
@@ -314,5 +327,6 @@ def check(
     else:
         allowed, reason = True, _room(spent_high, cap, estimate, prices.currency)
     return Verdict(
-        allowed, name, month, spent, spent_high, cap, estimate, unpriced, reason
+        allowed, name, month, spent, spent_high, cap, estimate, unpriced, reason,
+        tuple(sorted(others.items())),
     )

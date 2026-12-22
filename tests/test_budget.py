@@ -259,3 +259,40 @@ def test_figures_that_would_look_the_same_show_four_decimals():
     caps = Budgets("USD", {("agent", "writer"): Decimal("0.5245")})
     v = check([unsplit_rec()], one_hour, caps, agent="writer", month="2026-12")
     assert v.reason.endswith("Spend is between 0.5240 and 0.5250 of 0.5245 USD.")
+
+
+@pytest.mark.parametrize("name", ["planner ", " planner"])
+def test_a_name_with_a_blank_at_an_end_is_refused(tmp_path, name):
+    path = tmp_path / "budgets.yaml"
+    path.write_text(
+        f'currency: USD\nbudgets:\n  - agent: "{name}"\n    monthly_cap: "1"\n')
+    with pytest.raises(BudgetFileError) as caught:
+        load_budgets(path)
+    assert caught.value.reason == (
+        f'entry 1: agent has a blank at its start or end: "{name}"')
+    with pytest.raises(ValueError, match="blank at its start or end"):
+        ask([], agent=name)
+
+
+def test_a_name_that_differs_only_by_case_from_a_cap_cannot_be_decided():
+    v = ask([rec()], agent="Planner")
+    assert v.allowed is None
+    assert v.reason == (
+        'no cap for "Planner", but there is one for "planner". Use the exact name.')
+
+
+def test_records_under_a_near_name_are_reported_and_not_counted():
+    records = [rec(), rec(agent="Planner"), rec(agent="planner "),
+               rec(agent="Planner", ts="2026-11-05T12:00:00Z"), rec(agent="writer")]
+    v = ask(records)
+    assert v.allowed is True and v.spent == Decimal("1.00")
+    assert v.others == (("Planner", 1), ("planner ", 1))
+
+
+@pytest.mark.parametrize("spent, cap", [("0.999999", "1.00"), ("49.999999", "50.00")])
+def test_a_yes_never_shows_nothing_left(spent, cap):
+    budgets = Budgets("USD", {("agent", "planner"): Decimal(cap)})
+    v = check(iter([rec(spent)]), PRICES, budgets, agent="planner", month="2026-12")
+    assert v.allowed is True
+    assert v.reason.startswith(f"spent {spent} of")
+    assert v.reason.endswith("left 0.000001")

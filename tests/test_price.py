@@ -308,3 +308,27 @@ def test_cost_range_raises_where_cost_does():
         split_table().cost_range(writes(cw1=1))
     with pytest.raises(PriceError):
         split_table().cost_range(rec(CHANGE, model="other-model"))
+
+
+GOOD_ROW = (
+    "  - model: demo-large\n    maker: demo\n    effective_from: \"2026-01-01\"\n"
+    "    input_per_m: \"1\"\n    output_per_m: \"1\"\n    cache_read_per_m: \"1\"\n"
+    "    cache_write_per_m: \"1\"\n    source_url: https://example.com/prices\n"
+    "    checked: \"2026-12-01\"\n"
+)
+
+
+@pytest.mark.parametrize("text, reason", [
+    ("models:\n" + GOOD_ROW + "    cache_write_1hr_per_m: \"2\"\n",
+     "models row 1: unknown key: cache_write_1hr_per_m"),
+    ("models:\n" + GOOD_ROW + "    cache_write_per_m: \"2\"\n",
+     "models row 1: key given twice: cache_write_per_m"),
+    ("models:\n" + GOOD_ROW + "curency: EUR\n", "unknown key: curency"),
+    ("models:\n" + GOOD_ROW + "models: []\n", "key given twice: models"),
+])
+def test_unknown_and_repeated_keys_make_the_file_unusable(tmp_path, text, reason):
+    path = tmp_path / "prices.yaml"
+    path.write_text(text)
+    with pytest.raises(ValueError) as caught:
+        load_prices(path)
+    assert str(caught.value) == f"{path}: {reason}"

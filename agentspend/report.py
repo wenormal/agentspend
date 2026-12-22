@@ -201,18 +201,32 @@ def _utc_day(ts: datetime) -> str:
     return ts.astimezone(timezone.utc).date().isoformat()
 
 
-def _total_line(s: Summary, prices_name: str) -> list[str]:
+def rejected_lines(ingest: Mapping | None) -> int:
+    """Lines the ingest summary says were rejected. 0 with no summary."""
+    try:
+        return max(int((ingest or {}).get("rejected", 0)), 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _total_line(s: Summary, prices_name: str, rejected: int) -> list[str]:
+    lost = []
+    if rejected:
+        lost.append(fmt.plural(rejected, "line was rejected", "lines were rejected"))
     if s.total is None:
+        why = ", ".join(["no model has a price", *lost])
         return _field(
             "Total spend:", fmt.NA,
-            f"(incomplete: no model has a price. Add rows to {prices_name}.)",
+            f"(incomplete: {why}. Add rows to {fmt.one_line(prices_name)}.)",
         )
     amount = fmt.format_amount(s.total, s.currency)
     n = len(s.unpriced)
-    if n == 0:
+    if n:
+        who = "1 model has no price" if n == 1 else f"{n:,} models have no price"
+        lost.insert(0, who)
+    if not lost:
         return _field("Total spend:", amount)
-    who = "1 model has no price" if n == 1 else f"{n:,} models have no price"
-    return _field("Total spend:", amount, f"(incomplete: {who})")
+    return _field("Total spend:", amount, f"(incomplete: {', '.join(lost)})")
 
 
 def _cost_per_task_line(s: Summary) -> list[str]:
@@ -227,13 +241,13 @@ def _cost_per_task_line(s: Summary) -> list[str]:
     return _field("Cost per task:", amount, note)
 
 
-def _overview(s: Summary, prices_name: str) -> list[str]:
+def _overview(s: Summary, prices_name: str, rejected: int) -> list[str]:
     start = s.since or s.first_ts.astimezone(timezone.utc).date()
     end = s.until or s.last_ts.astimezone(timezone.utc).date()
     lines = ["Agent spend report"]
     lines += _field("Period:", f"{start.isoformat()} to {end.isoformat()} (UTC)")
     lines += _field("Records:", fmt.format_count(s.records))
-    lines += _total_line(s, prices_name)
+    lines += _total_line(s, prices_name, rejected)
     if s.cache_hit_rate is None:
         lines += _field("Cache hit rate:", "No cache data")
     else:
@@ -262,7 +276,10 @@ def _checks(s: Summary, ingest: Mapping | None) -> list[str]:
     if n == 0:
         lines.append("  unpriced_models: 0")
     else:
-        parts = [f"{name}, {fmt.plural(c, 'record', 'records')}" for name, c in s.unpriced.items()]
+        parts = [
+            f"{fmt.one_line(name)}, {fmt.plural(c, 'record', 'records')}"
+            for name, c in s.unpriced.items()
+        ]
         head = f"  unpriced_models: {n:,}"
         if n == 1:
             whose = "its" if sum(s.unpriced.values()) == 1 else "their"
@@ -323,7 +340,7 @@ def _table(s: Summary, limit: int | None) -> list[str]:
         "Total", fmt.format_number(base),
         "100.0%" if base else fmt.NA, fmt.format_count(total_records),
     ])
-    title = f"Spend by {s.by} ({s.currency})"
+    title = f"Spend by {s.by} ({fmt.one_line(s.currency)})"
     body = fmt.render_table(
         [_HEADERS[s.by], "Spend", "Share", "Records"], rows, decimal_cols=(1,)
     )
@@ -350,7 +367,7 @@ def _has_gap_days(s: Summary) -> bool:
 
 def footer_lines(prices_name: str, checked: date | None, synthetic: bool) -> list[str]:
     when = f"checked {checked.isoformat()}" if checked else "no price rows"
-    first = f"Computed from recorded tokens and {prices_name} ({when})."
+    first = f"Computed from recorded tokens and {fmt.one_line(prices_name)} ({when})."
     lines = [first + " Not a bill."]
     if len(lines[0]) > fmt.WIDTH:
         lines = [first, "Not a bill."]
@@ -361,7 +378,7 @@ def footer_lines(prices_name: str, checked: date | None, synthetic: bool) -> lis
 
 def _no_records(s: Summary, ledger_name: str) -> list[str]:
     if s.ledger_records == 0:
-        return [f"No records in {ledger_name}. Totals are unknown, not zero."]
+        return [f"No records in {fmt.one_line(ledger_name)}. Totals are unknown, not zero."]
     lo = s.since or s.ledger_first.astimezone(timezone.utc).date()
     hi = s.until or s.ledger_last.astimezone(timezone.utc).date()
     return [
@@ -390,7 +407,7 @@ def render(
     if s.records == 0:
         lines = _no_records(s, ledger_name)
     else:
-        lines = _overview(s, prices_name) + _checks(s, ingest)
+        lines = _overview(s, prices_name, rejected_lines(ingest)) + _checks(s, ingest)
         if show_table:
             lines += _table(s, limit)
     lines.append("")

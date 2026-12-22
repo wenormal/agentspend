@@ -2,6 +2,7 @@
 
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -67,3 +68,27 @@ def test_tables_have_at_most_three_columns():
     for line in README.splitlines():
         if line.startswith("|"):
             assert len(line.strip("|").split("|")) <= 3, line
+
+
+def test_the_printed_next_command_shows_the_same_total(tmp_path):
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(ROOT)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
+
+    def total(text):
+        return re.search(r"^Total spend: +([\d,.]+ USD)", text, re.M).group(1)
+
+    demo = subprocess.run(
+        [sys.executable, "-m", "agentspend", "demo"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, check=True,
+    ).stdout
+    command = demo[demo.index("\nNext: ") + len("\nNext: "):].rstrip("\n")
+    assert all(len(line) <= 60 for line in command.split("\n"))
+    assert command.startswith("agentspend report ")
+    python = f"{shlex.quote(sys.executable)} -m agentspend"
+    run = subprocess.run(
+        ["sh", "-c", command.replace("agentspend", python, 1)],
+        cwd=tmp_path, env=env, capture_output=True, text=True,
+    )
+    assert run.returncode == 0, run.stderr
+    assert total(run.stdout) == total(demo) == "82.00 USD"

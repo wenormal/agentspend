@@ -255,3 +255,15 @@ def test_generic_example_in_the_setup_page_prices_itself():
     line = next(x for x in page.splitlines() if x.startswith('{"call_id"'))
     rec = parse_jsonl(json.loads(line))
     assert load_prices(default_prices_path()).cost(rec)
+
+
+@pytest.mark.parametrize("value", [7, "planner", ["a"], False])
+def test_metadata_that_is_not_an_object_is_rejected(value):
+    with pytest.raises(BadRecord, match="metadata must be an object"):
+        parse_claude(claude_line(metadata=value))
+
+
+@pytest.mark.parametrize("key", ["task_id", "session_id"])
+def test_an_id_that_is_not_text_is_rejected(key):
+    with pytest.raises(BadRecord, match=f"metadata.{key} must be text"):
+        parse_claude(claude_line(metadata={key: 7}))

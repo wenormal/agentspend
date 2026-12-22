@@ -19,6 +19,7 @@ import stat
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Mapping
 
+from agentspend.fmt import one_line
 from agentspend.adapters import ADAPTERS, BadRecord
 from agentspend.price import PriceTable
 from agentspend.types import (
@@ -439,4 +440,4 @@ def summary_lines(summary: Mapping | str | Path) -> list[str]:
             for u in unpriced
         )
         lines.append(f"unpriced_models: {len(unpriced):,} ({parts})")
-    return lines
+    return [one_line(line) for line in lines]

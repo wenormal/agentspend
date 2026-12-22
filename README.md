@@ -77,7 +77,8 @@ Not a bill.
 Every record in this report is synthetic demo data.
 
 Wrote agentspend-demo/records.jsonl (4,000 synthetic records).
-Next: agentspend report agentspend-demo/records.jsonl --by model
+Next: agentspend report agentspend-demo/records.jsonl \
+  --prices agentspend-demo/prices.yaml --by model
 ```
 
 ## Try it

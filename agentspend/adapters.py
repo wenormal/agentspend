@@ -99,13 +99,16 @@ def parse_jsonl(obj: Any, context: Mapping[str, str] | None = None) -> Record:
 
 def _meta(obj: dict, context: Mapping[str, str], key: str) -> str | None:
     meta = obj.get("metadata")
-    if isinstance(meta, dict):
-        value = meta.get(key)
-        if isinstance(value, str) and value:
-            return value
-        # A spender's name is never swapped for another without saying so.
-        if key in ("agent", "project") and not isinstance(value, (str, type(None))):
-            raise BadRecord(f"bad value: metadata.{key} must be text")
+    if meta is None:
+        return context.get(key)
+    if not isinstance(meta, dict):
+        raise BadRecord("bad value: metadata must be an object")
+    value = meta.get(key)
+    if isinstance(value, str) and value:
+        return value
+    # A name or an id is never swapped for another without saying so.
+    if not isinstance(value, (str, type(None))):
+        raise BadRecord(f"bad value: metadata.{key} must be text")
     return context.get(key)
 
 

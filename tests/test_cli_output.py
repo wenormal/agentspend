@@ -35,7 +35,7 @@ def test_demo_writes_three_files(demo):
 
 def test_demo_lines_fit_72_columns(demo):
     for line in demo[1].splitlines():
-        if line.startswith(("Wrote ", "Next: ")):
+        if line.startswith(("Wrote ", "Next: ", "  /", "  --prices /")):
             continue  # these hold the path the user chose
         assert len(line) <= 72, line
 
@@ -94,9 +94,13 @@ def test_demo_by_agent_table(demo):
 def test_demo_ends_with_synthetic_footer_and_closing_lines(demo):
     out, text = demo
     lines = text.rstrip("\n").splitlines()
-    assert lines[-2].startswith("Wrote ") and lines[-1].startswith("Next: ")
+    at = next(i for i, line in enumerate(lines) if line.startswith("Next: "))
+    lines, command = lines[:at + 1], lines[at:]
+    assert lines[-2].startswith("Wrote ")
     assert lines[-2] == f"Wrote {out / 'records.jsonl'} (4,000 synthetic records)."
-    assert lines[-1] == f"Next: agentspend report {out / 'records.jsonl'} --by model"
+    assert " ".join(part.rstrip(" \\").strip() for part in command) == (
+        f"Next: agentspend report {out / 'records.jsonl'} "
+        f"--prices {out / 'prices.yaml'} --by model")
     footer = flat("\n".join(lines[:-3]))
     assert footer.endswith(
         "Computed from recorded tokens and prices.yaml (checked 2026-12-01). "
@@ -343,3 +347,64 @@ def test_report_shows_the_counts_of_its_own_file(capsys, tmp_path):
     capsys.readouterr()
     assert cli.main(["report", str(tmp_path / "a.jsonl")]) == 0
     assert "  rejected: 1" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flag", ["--agent", "--project"])
+def test_budget_name_with_a_blank_is_refused(spend, flag):
+    assert spend([], who=(flag, "planner ")) == error(
+        f'{flag} has a blank at its start or end: "planner "')
+
+
+def test_budget_name_in_another_case_cannot_decide(spend):
+    assert spend([], who=("--agent", "Planner")) == error(
+        'cannot decide: no cap for "Planner", but there is one for "planner". '
+        "Use the exact name.")
+
+
+def test_budget_warns_of_records_under_a_near_name(spend):
+    other = budget_line(5).replace('"planner"', '"Planner"')
+    code, out, err = spend([budget_line(1_000_000), other])
+    assert code == 0 and out.startswith("allowed: planner")
+    assert err == ('agentspend: warning: 1 record of 2026-12 under "Planner" is '
+                   'not counted for "planner"\n')
+
+
+TWO_WRITE_PRICES = UNIT_PRICES.replace(
+    'cache_write_per_m: "1"',
+    'cache_write_per_m: "1"\n    cache_write_1h_per_m: "2"')
+
+
+def unsplit_line(tokens):
+    data = json.loads(budget_line(tokens))
+    data["cache_write_tokens"] = 1_000_000
+    return json.dumps(data) + "\n"
+
+
+def test_budget_refusal_warns_with_the_figure_of_its_line(spend, tmp_path):
+    (tmp_path / "prices.yaml").write_text(TWO_WRITE_PRICES)
+    code, out, err = spend([unsplit_line(50_000_000)])
+    assert code == 1 and "spent 51.00 of 50.00 USD" in out
+    assert err == warning("102.0")
+
+
+def test_budget_higher_spend_plus_estimate_at_the_cap_cannot_decide(spend, tmp_path):
+    (tmp_path / "prices.yaml").write_text(TWO_WRITE_PRICES)
+    code, out, err = spend([unsplit_line(46_000_000)], "--estimate", "2")
+    assert (code, out) == (2, "")
+    assert "Spend is between 47.00 and 48.00 of 50.00 USD, this call 2.00." in err
+
+
+def test_rejected_lines_show_in_the_total_and_in_a_check(spend, capsys, tmp_path):
+    (tmp_path / "in.jsonl").write_text(budget_line(1_000_000) + "not json\n")
+    assert cli.main(["ingest", "in.jsonl", "--format", "jsonl", "-o", "out.jsonl",
+                     "--prices", "prices.yaml"]) == 0
+    capsys.readouterr()
+    assert cli.main(["report", "out.jsonl", "--prices", "prices.yaml"]) == 0
+    assert ("Total spend:    1.00 USD (incomplete: 1 line was rejected)\n"
+            in capsys.readouterr().out)
+    assert cli.main(["budget", "check", "out.jsonl", "--agent", "planner",
+                     "--prices", "prices.yaml", "--month", "2026-12"]) == 0
+    got = capsys.readouterr()
+    assert got.out.startswith("allowed: planner")
+    assert got.err == ("agentspend: warning: 1 line was rejected at ingest and is "
+                       "not counted. See out.rejects.jsonl\n")

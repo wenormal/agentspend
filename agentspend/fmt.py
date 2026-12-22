@@ -23,6 +23,11 @@ _ONE_DP = Decimal("0.1")
 _TIE = Decimal("1E-18")
 
 
+def one_line(text: str) -> str:
+    """text with every control or line break character made a space."""
+    return "".join(c if c.isprintable() else " " for c in text)
+
+
 def format_number(value: Decimal | None) -> str:
     """The figure of an amount with no currency code."""
     if value is None:
@@ -39,7 +44,7 @@ def format_amount(value: Decimal | None, currency: str = "USD") -> str:
     """An amount such as ``1,234.56 USD``, or ``n/a`` when unknown."""
     if value is None:
         return NA
-    return f"{format_number(value)} {currency}"
+    return f"{format_number(value)} {one_line(currency)}"
 
 
 def format_count(n: int) -> str:
@@ -149,6 +154,8 @@ def render_table(
     A column in decimal_cols is aligned on its decimal point. The table
     widens to fit its longest cell; no cell is ever cut.
     """
+    headers = [one_line(h) for h in headers]
+    rows = [[one_line(cell) for cell in row] for row in rows]
     columns = [list(col) for col in zip(*rows)] if rows else [[] for _ in headers]
     for i in decimal_cols:
         columns[i] = align_decimal(columns[i])

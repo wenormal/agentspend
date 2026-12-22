@@ -78,3 +78,8 @@ def test_200_random_lists_add_up_exactly(unit):
         rounded = fmt.apportion(values, unit, total)
         assert sum(rounded) == total.quantize(unit, rounding=ROUND_HALF_UP)
         assert all(abs(r - v) < unit for r, v in zip(rounded, values))
+
+
+def test_names_in_a_table_stay_on_one_line():
+    lines = fmt.render_table(["Agent", "Spend"], [["a\nb\x1b[1m", "1.00"]])
+    assert len(lines) == 2 and lines[1].split() == ["a", "b", "[1m", "1.00"]

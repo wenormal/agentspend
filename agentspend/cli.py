@@ -24,8 +24,9 @@ from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 from typing import Sequence
 
-from agentspend import __version__, budget, report
+from agentspend import __version__, budget, fmt, report
 from agentspend.adapters import ADAPTERS
+from agentspend.fmt import one_line
 from agentspend.ingest import (
     IngestError, ingest, read_records, read_summary, summary_lines,
 )
@@ -40,6 +41,7 @@ DEMO_CALLS = 4000
 _WARN_FROM = Decimal("0.8")
 _DEFAULT_BUDGETS_NAME = "budgets.yaml"
 _DEFAULT_PRICES_NAME = "prices.yaml"
+_NEXT_WIDTH = 60
 
 
 class CliError(Exception):
@@ -53,7 +55,7 @@ class CliError(Exception):
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str):  # type: ignore[override]
         text = message if message.endswith(".") else message + "."
-        print(f"agentspend: error: {text} Run agentspend --help.", file=sys.stderr)
+        print(f"agentspend: error: {one_line(text)} Run agentspend --help.", file=sys.stderr)
         raise SystemExit(EXIT_USAGE)
 
 
@@ -164,7 +166,7 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
         with _stop_cleanly():
             ingest(args.input, args.format, args.out, prices=table)
     except IngestError as exc:
-        raise CliError(budget.one_line(str(exc))) from None
+        raise CliError(one_line(str(exc))) from None
     except LedgerError as exc:
         raise CliError(f"cannot read input: {exc}. Check the file.", EXIT_USAGE)
     except OSError as exc:
@@ -182,7 +184,7 @@ def _print_report(
     except RejectedLine as exc:
         raise CliError(
             f"{records_path.name} is not a clean records file "
-            f"({budget.one_line(str(exc))}). Run ingest with another output name: "
+            f"({one_line(str(exc))}). Run ingest with another output name: "
             f"{_clean_command(records_path)}"
         )
     except LedgerError as exc:
@@ -216,6 +218,26 @@ def _cmd_report(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _next_command(records: Path, prices: Path) -> list[str]:
+    """The report to run next, in lines a shell takes as one command.
+
+    A line is at most 60 columns unless one path alone is longer.
+    """
+    words = [shlex.quote(str(records))]
+    for flag, value in (("--prices", shlex.quote(str(prices))), ("--by", "model")):
+        pair = f"{flag} {value}"
+        words += [pair] if len(pair) <= _NEXT_WIDTH - 4 else [flag, value]
+    lines = ["Next: agentspend report"]
+    for word in words:
+        # Two columns are kept for the backslash.
+        if len(lines[-1]) + 1 + len(word) <= _NEXT_WIDTH - 2:
+            lines[-1] += f" {word}"
+        else:
+            lines[-1] += " \\"
+            lines.append(f"  {word}")
+    return lines
+
+
 def _cmd_demo(args: argparse.Namespace) -> int:
     import yaml
 
@@ -242,14 +264,45 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     _print_report(records_path, "agent", None, None, None, table, name)
     print()
     print(f"Wrote {records_path} ({result.records_written:,} synthetic records).")
-    print(f"Next: agentspend report {records_path} --by model")
+    print("\n".join(_next_command(records_path, out / _DEFAULT_PRICES_NAME)))
     return EXIT_OK
+
+
+def _warn(notes: Sequence[str]) -> None:
+    for note in notes:
+        print(f"agentspend: warning: {note}", file=sys.stderr)
+
+
+def _check_notes(records_path: Path, answer: budget.Verdict) -> list[str]:
+    """What a budget check did not count, one line each."""
+    notes = []
+    if answer.others:
+        n = sum(count for _, count in answer.others)
+        under = ", ".join(f'"{one_line(other)}"' for other, _ in answer.others)
+        notes.append(
+            f"{fmt.plural(n, 'record', 'records')} of {answer.month} under {under} "
+            f"{'is' if n == 1 else 'are'} not counted for "
+            f'"{one_line(answer.name)}"'
+        )
+    summary = read_summary(records_path)
+    n = report.rejected_lines(summary)
+    if n:
+        name = summary.get("reject_path") or f"{records_path.stem}.rejects.jsonl"
+        notes.append(
+            f"{fmt.plural(n, 'line was', 'lines were')} rejected at ingest and "
+            f"{'is' if n == 1 else 'are'} not counted. "
+            f"See {one_line(Path(str(name)).name)}"
+        )
+    return notes
 
 
 def _cmd_budget(args: argparse.Namespace) -> int:
     for flag in ("agent", "project"):
         if getattr(args, flag) == "":
             raise CliError(f"--{flag} needs a name")
+        value = getattr(args, flag)
+        if value is not None and value != value.strip():
+            raise CliError(budget.blank_name(f"--{flag}", value))
     try:
         estimate = budget.parse_estimate(args.estimate)
     except ValueError:
@@ -276,19 +329,24 @@ def _cmd_budget(args: argparse.Namespace) -> int:
         raise CliError(str(exc)) from None
     except LedgerError as exc:
         raise CliError(
-            budget.one_line(f"cannot decide: {path.name}: {exc.reason}")
+            one_line(f"cannot decide: {path.name}: {exc.reason}")
         ) from None
+    notes = _check_notes(path, answer)
     if answer.allowed is None:
+        _warn(notes)
         raise CliError(f"cannot decide: {answer.reason}")
     word = "allowed" if answer.allowed else "refused"
-    name = budget.one_line(answer.name)
+    name = one_line(answer.name)
     print(f"{word}: {name}, {answer.month}\n{answer.reason}")
-    if answer.cap is not None and answer.spent_high >= answer.cap * _WARN_FROM:
-        used = (answer.spent_high * 100 / answer.cap).quantize(
-            Decimal("0.1"), rounding=ROUND_DOWN
-        )
-        print(f"agentspend: warning: {name} has used {used}% of its cap "
-              f"for {answer.month}", file=sys.stderr)
+    if answer.cap is not None:
+        # The same figure as the line above: a refusal shows the lower one.
+        spent = answer.spent_high if answer.allowed else answer.spent
+        if spent >= answer.cap * _WARN_FROM:
+            used = (spent * 100 / answer.cap).quantize(
+                Decimal("0.1"), rounding=ROUND_DOWN
+            )
+            _warn([f"{name} has used {used}% of its cap for {answer.month}"])
+    _warn(notes)
     return EXIT_OK if answer.allowed else EXIT_REFUSED
 
 
@@ -302,13 +360,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SystemExit as exc:  # argparse: --help, --version, usage errors
         return exc.code if isinstance(exc.code, int) else EXIT_USAGE
     except CliError as exc:
-        print(f"agentspend: error: {exc}", file=sys.stderr)
+        print(f"agentspend: error: {one_line(str(exc))}", file=sys.stderr)
         return exc.code
     except BrokenPipeError:
         # A lost answer to a budget check must not read as allowed.
         return EXIT_USAGE if getattr(args, "command", None) == "budget" else EXIT_OK
     except Exception as exc:  # last resort: one line, never a stack trace
-        print(f"agentspend: error: internal error: {type(exc).__name__}: {exc}",
+        print(one_line(f"agentspend: error: internal error: {type(exc).__name__}: {exc}"),
               file=sys.stderr)
         # For a budget check 1 means refused, and a crash is not a decision.
         failed = getattr(args, "command", None) in ("budget", "ingest")

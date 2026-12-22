@@ -1,25 +1,49 @@
 # agentspend
 
-Prices AI agent usage records and reports spend by agent, project, model, day and task.
+Prices AI agent usage records, checks monthly budgets and reports spend.
 
 [![ci](https://github.com/wenormal/agentspend/actions/workflows/ci.yml/badge.svg)](https://github.com/wenormal/agentspend/actions/workflows/ci.yml) MIT licence. Requires Python 3.10 or newer.
 
-Phase 1 of 3. Version v0.1.1. Early release: the parts listed under Works now are tested; the rest is on the roadmap.
+Phase 2 of 4. Version v0.2.0. Early release: the parts listed under Works now are tested; the rest is on the roadmap.
 
 ## Works now
 
-- Ingest generic JSONL and OpenAI-compatible usage records.
+- Ingest generic JSONL, OpenAI-compatible responses and one more maker's responses, named in the maker table.
 - Bad lines are rejected with line numbers, duplicates dropped, missing ids flagged.
-- Price with a dated table. No real prices ship; you add rows.
-- `agentspend report` by agent, project, model, day or task.
+- Price with a dated table. List prices for one maker ship with their source and date.
+- `agentspend budget check` answers yes, no or cannot decide before a call is made.
+- `agentspend report` by agent, project, model, day or task, and the rows add up to the total.
 - `agentspend demo` runs on 4,000 synthetic records.
 
 ## Results
 
+Measured 2026-12-21 on commit 22bd939.
+
 | Measured | Result | Set |
 |---|---|---|
-| Arithmetic check | Not yet measured, planned for v0.2.0 | None yet |
+| Arithmetic check | 1,942 of 2,041 costs equal (95.1%) | recorded agent jobs, private log |
 | 1,000,000-record ingest and report time | Not yet measured, planned for v0.3.0 | None yet |
+
+Each job's tokens were priced with this code and compared with the cost
+the agent runner reported, to 0.000001 USD. Of the 99 that differ, 98
+were reported higher and 1 lower, and the cause is not known.
+
+It compares two calculations. It is not a check against a bill.
+
+The log holds 7,396 finished jobs from 2026-10-11 to 2026-12-22, and
+5,355 were left out:
+
+- 2,807 name several models or none.
+- 1,721 used a model with no price row.
+- 682 used a model whose price depends on the length of each prompt,
+  while the log has one total per job.
+- 115 were resumed sessions, none of which matched.
+- 30 are not marked as fresh or resumed.
+
+The log does not split cache writes, so all were taken as one-hour
+writes. The rows are private, so this number cannot be repeated from
+here. The costs worked out by hand in
+[tests/test_price.py](tests/test_price.py) can.
 
 ## What you see
 
@@ -59,7 +83,7 @@ Next: agentspend report agentspend-demo/records.jsonl --by model
 ## Try it
 
 ```bash
-pip install "git+https://github.com/wenormal/agentspend@v0.1.1"
+pip install "git+https://github.com/wenormal/agentspend@v0.2.0"
 agentspend demo
 ```
 
@@ -68,28 +92,41 @@ From a clone: `pip install .`
 The demo writes synthetic records to a folder, then prints the report
 for them: data checks first, spend by agent below.
 
-To use your own data, add price rows to a price file (the format is in
-[docs/record-format.md](docs/record-format.md)), then:
+To use your own data, ingest it and report with the packaged prices:
 
 ```bash
-agentspend ingest usage.jsonl --format jsonl -o records.jsonl \
-  --prices prices.yaml
-agentspend report records.jsonl --by model --prices prices.yaml
+agentspend ingest usage.jsonl --format jsonl -o records.jsonl
+agentspend report records.jsonl --by model
 ```
 
-Use `--format openai` for OpenAI-compatible response bodies.
+Other models need a price row: [docs/record-format.md](docs/record-format.md).
+
 The input formats, with an example line each: [docs/setup-formats.md](docs/setup-formats.md).
+
+A budget check needs a `budgets.yaml` with one cap:
+
+```yaml
+currency: USD
+budgets:
+  - agent: planner
+    monthly_cap: "50.00"
+```
+
+Ask before a call:
+
+```bash
+agentspend budget check records.jsonl --agent planner --estimate 0.05
+```
+
+Exit code 0 is allowed, 1 is refused, 2 is cannot decide or an error
+([docs/budgets.md](docs/budgets.md)).
 
 ## Coming next
 
-Next release (v0.2.0):
+Next release (v0.3.0):
 
-- Budgets and `budget check`.
-- A second maker adapter, tested on recorded fixtures.
-- A log tailer.
-- The arithmetic-check number.
-
-The HTML dashboard and the scale number arrive in v0.3.0.
+- The HTML dashboard.
+- The scale number: ingest and report time for 1,000,000 records.
 
 Later phases: [ROADMAP.md](ROADMAP.md).
 
@@ -101,8 +138,9 @@ usage records  one JSON line per model call, any adapter
      v
 price table    dated rows; an unknown model is an error
      |
-     v
-report         totals by agent, project, model, day, task
+     +--> report        totals by agent, project, model, day, task
+     |
+     +--> budget check  monthly caps: yes, no or cannot decide
 ```
 
 ## Design choices
@@ -111,7 +149,7 @@ report         totals by agent, project, model, day, task
 - An unknown model is an error, not 0, because a silent 0 hides spend; the report marks the total incomplete.
 - None is not 0 for cache fields, because "not reported" and "reported zero" are different facts.
 - Money is Decimal, never float, because totals must add up to the cent.
-- Bad lines are rejected with line numbers, because a quiet skip hides lost spend.
+- A budget check says cannot decide when a price is missing or uncertain, because a guess can let a run go over its cap.
 
 One-page summary: [docs/QUICKTEACH.md](docs/QUICKTEACH.md).
 
@@ -119,18 +157,18 @@ One-page summary: [docs/QUICKTEACH.md](docs/QUICKTEACH.md).
 
 | Maker | Status | Tested on |
 |---|---|---|
-| Claude | Tested | Generic JSONL format, 12 recorded calls, claude-opus-5-5, 2026-12-20 |
+| Claude | Tested | Generic JSONL format, 12 recorded calls, claude-opus-5-5, 2026-12-20. The response reader has only been tested on made-up lines. |
 | OpenAI-compatible responses | Untested | Contributions welcome. |
 
 ## Limits
 
-Not in this release:
-
-- Budgets.
-- A second maker adapter.
-- Log tailing.
-- The HTML dashboard.
-- Real list prices.
+- Prices are list prices, so discounts, batch, fast mode, regional prices and per-search fees are not in the total.
+- The reader for one more maker's responses shows a call marked as batch, another service tier, fast mode or US region as unpriced.
+- A budget check holds nothing back, so two agents that ask at once can both hear yes.
+- Caps are per month, not per session.
+- No log tailing, streaming logs or agent session files.
+- No HTML dashboard yet.
+- List prices for one maker only.
 
 ## Tests and proof
 
@@ -140,7 +178,7 @@ macOS (Python 3.10 and 3.12); the badge at the top shows its state.
 
 ## Releases
 
-[CHANGELOG.md](CHANGELOG.md), [ROADMAP.md](ROADMAP.md). Latest: v0.1.1.
+[CHANGELOG.md](CHANGELOG.md), [ROADMAP.md](ROADMAP.md). Latest: v0.2.0.
 
 ## Contributing
 

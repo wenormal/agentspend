@@ -165,3 +165,11 @@ def test_all_unpriced_report_never_shows_zero(demo, capsys):
     assert "Total spend:    n/a (incomplete: no model has a price." in text
     for model in ("demo-large", "demo-small", "demo-x"):
         assert re.search(rf"^    {model}, [\d,]+ records$", text, re.M)
+
+
+def test_unknown_format_error_line(capsys, tmp_path):
+    code = cli.main(["ingest", str(tmp_path / "u.jsonl"), "--format", "xml",
+                     "-o", str(tmp_path / "r.jsonl")])
+    assert code == 2
+    assert capsys.readouterr().err == (
+        'agentspend: error: unknown format "xml". Choose jsonl, openai or claude.\n')

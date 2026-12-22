@@ -1,9 +1,17 @@
 import json
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 
-from agentspend.adapters import OPENAI_MAKER, parse_jsonl, parse_openai
-from agentspend.ingest import ingest, read_records
+import pytest
+
+from agentspend import cli
+from agentspend.adapters import (
+    OPENAI_MAKER, BadRecord, parse_claude, parse_jsonl, parse_openai,
+)
+from agentspend.ingest import SUMMARY_NAME, ingest, read_records
+from agentspend.price import default_prices_path, load_prices
+from agentspend.types import PriceError
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -93,3 +101,131 @@ def test_openai_missing_usage_is_rejected(tmp_path):
     assert result.rejected == 1
     line = json.loads((tmp_path / "records.rejects.jsonl").read_text())
     assert line["reason"] == "missing field: usage"
+
+
+def message(**usage):
+    """The full fixture body, with these usage fields changed."""
+    data = body("claude_message.json")
+    data["usage"].update(usage)
+    return data
+
+
+def reason(data):
+    with pytest.raises(BadRecord) as exc:
+        parse_claude(data)
+    return str(exc.value)
+
+
+def test_claude_maps_to_common_record():
+    rec = parse_claude(body("claude_message.json"))
+    assert rec.call_id == "msg_example_01"
+    assert rec.ts == datetime(2026, 12, 21, 9, 15, tzinfo=timezone.utc)
+    assert (rec.maker, rec.model) == ("claude", "claude-sonnet-5-6")
+    # input_tokens is already uncached only, so nothing is subtracted.
+    assert (rec.input_tokens, rec.output_tokens) == (12, 640)
+    assert (rec.cache_read_tokens, rec.cache_write_tokens) == (40000, 3000)
+    assert rec.cache_write_1h_tokens == 2000
+    assert rec.reported_cost is None
+
+
+def test_claude_missing_or_null_cache_fields_stay_none():
+    for name in ("claude_no_cache.json", "claude_no_split.json"):
+        rec = parse_claude(body(name))
+        assert rec.cache_read_tokens is None
+        assert rec.cache_write_1h_tokens is None
+    assert parse_claude(body("claude_no_cache.json")).cache_write_tokens is None
+
+
+def test_claude_missing_cache_creation_leaves_the_split_none():
+    rec = parse_claude(body("claude_no_split.json"))
+    assert rec.cache_write_tokens == 4000
+    assert rec.cache_write_1h_tokens is None
+
+
+@pytest.mark.parametrize("change", [
+    {"cache_creation_input_tokens": 3001},
+    {"cache_creation_input_tokens": 1500,
+     "cache_creation": {"ephemeral_1h_input_tokens": 2000}},
+    {"cache_creation_input_tokens": None},
+])
+def test_claude_split_that_does_not_add_up_is_rejected(change):
+    assert reason(message(**change)) == "bad value: usage.cache_creation does not add up"
+
+
+def test_claude_other_type_is_rejected():
+    data = body("claude_message.json")
+    data["type"] = "error"
+    assert reason(data) == "not a message response"
+    del data["type"]
+    assert parse_claude(data).call_id == "msg_example_01"
+
+
+@pytest.mark.parametrize("field", ["ts", "model", "usage"])
+def test_claude_missing_field_is_rejected(field):
+    data = body("claude_message.json")
+    del data[field]
+    assert reason(data) == f"missing field: {field}"
+
+
+@pytest.mark.parametrize("field", ["input_tokens", "output_tokens"])
+def test_claude_missing_token_count_is_rejected(field):
+    assert reason(message(**{field: None})) == f"missing field: usage.{field}"
+
+
+@pytest.mark.parametrize("field", [
+    "input_tokens", "output_tokens",
+    "cache_read_input_tokens", "cache_creation_input_tokens",
+])
+def test_claude_negative_count_is_rejected(field):
+    assert reason(message(**{field: -1})) == "negative token count"
+
+
+@pytest.mark.parametrize("change, what", [
+    ({"service_tier": "batch"}, "batch"),
+    ({"speed": "fast"}, "fast"),
+    ({"inference_geo": "us"}, "us"),
+    ({"speed": "fast", "inference_geo": "us"}, "fast, us"),
+])
+def test_claude_call_not_at_list_price_is_unpriced(change, what):
+    rec = parse_claude(message(**change))
+    assert rec.model == f"claude-sonnet-5-6 ({what})"
+    with pytest.raises(PriceError):
+        load_prices(default_prices_path()).cost(rec)
+
+
+def test_claude_metadata_context_and_unknown_name_the_task():
+    data = body("claude_message.json")
+    data["metadata"]["session_id"] = "session-01"
+    rec = parse_claude(data)
+    assert (rec.agent, rec.project, rec.task_id) == ("planner", "docs-site", "task-0001")
+    assert rec.session_id == "session-01"
+    bare = body("claude_no_cache.json")
+    assert parse_claude(bare).agent == "unknown"
+    assert parse_claude(bare, {"agent": "triage"}).agent == "triage"
+
+
+def test_claude_ingest_and_cost(tmp_path, capsys):
+    names = ("message", "no_split", "no_cache", "batch", "message")
+    src = tmp_path / "responses.jsonl"
+    src.write_text("".join(
+        json.dumps(body(f"claude_{n}.json")) + "\n" for n in names))
+    out = tmp_path / "records.jsonl"
+    assert cli.main(["ingest", str(src), "--format", "claude", "-o", str(out)]) == 0
+    assert "unpriced_models: 1 (claude-opus-5-6 (batch), 1 record)" in capsys.readouterr().out
+    summary = json.loads((tmp_path / SUMMARY_NAME).read_text())
+    # The last line repeats the first id: the first is kept, one is counted.
+    assert (summary["records_written"], summary["rejected"]) == (4, 0)
+    assert summary["duplicates_dropped"] == 1
+
+    table = load_prices(default_prices_path())
+    full, no_split, no_cache, batch = read_records(out)
+    # Per million: in 2, out 10, read 0.10, write 2.50, one-hour write 4.
+    # 12*2 + 640*10 + 40000*0.10 + 1000*2.50 + 2000*4 = 20924
+    assert table.cost(full) == Decimal("0.020924")
+    # Per million: in 0.10, out 0.50, write 0.125; all writes at one price.
+    # 1000*0.10 + 100*0.50 + 4000*0.125 = 650
+    assert table.cost(no_split) == Decimal("0.00065")
+    # Per million: in 4, out 20. 100*4 + 200*20 = 4400
+    assert table.cost(no_cache) == Decimal("0.0044")
+    with pytest.raises(PriceError):
+        table.cost(batch)

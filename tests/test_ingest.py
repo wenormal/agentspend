@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from agentspend.ingest import SUMMARY_NAME, ingest, read_records, summary_lines
+from agentspend.price import PriceTable
 from agentspend.types import LedgerError, Record, RejectedLine
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -195,3 +196,24 @@ def test_bad_cache_write_split_is_rejected_with_its_line_number(tmp_path):
     assert all(r["reason"].startswith("bad value: cache_write_1h_tokens")
                for r in rejects(out))
     assert json.loads(out.read_text())["cache_write_1h_tokens"] == 4
+
+
+def test_price_table_counts_a_record_before_the_first_price_as_unpriced(tmp_path):
+    table = PriceTable.from_dict({"models": [{
+        "model": "demo-large", "maker": "example-maker",
+        "effective_from": "2026-03-05T00:00:00Z",
+        "input_per_m": "3", "output_per_m": "15",
+        "cache_read_per_m": "0.30", "cache_write_per_m": "3.75",
+        "source_url": "https://example.com/pricing", "checked": "2026-12-01",
+    }]})
+    line = {"agent": "planner", "project": "docs-site", "task_id": "task-0001",
+            "maker": "example-maker", "model": "demo-large",
+            "input_tokens": 10, "output_tokens": 5}
+    src = tmp_path / "usage.jsonl"
+    src.write_text("".join(
+        json.dumps({**line, "call_id": day, "ts": f"{day}T00:00:00Z"}) + "\n"
+        for day in ("2026-03-04", "2026-03-05")))
+    out = tmp_path / "records.jsonl"
+    ingest(src, "jsonl", out, prices=table)
+    summary = json.loads((tmp_path / SUMMARY_NAME).read_text())
+    assert summary["unpriced"] == [{"model": "demo-large", "records": 1}]

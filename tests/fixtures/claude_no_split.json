@@ -1,0 +1,2 @@
+{"ts": "2026-12-21T09:16:00Z", "type": "message", "id": "msg_example_02", "model": "claude-haiku-5-5",
+ "usage": {"input_tokens": 1000, "output_tokens": 100, "cache_read_input_tokens": null, "cache_creation_input_tokens": 4000}}

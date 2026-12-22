@@ -101,6 +101,7 @@ def test_6a_nothing_about_how_the_code_was_written():
 def _model_names_ok(rel):
     """Files that may name the priced maker's product and model ids."""
     return (rel.endswith(".py") or rel == "agentspend/prices.yaml"
+            or rel.startswith("tests/fixtures/")
             or bool(re.fullmatch(r"docs/setup[^/]*\.md", rel)))
 
 
@@ -179,7 +180,8 @@ def test_the_assistant_check_allows_only_the_listed_places():
     name = ASSISTANTS[0].title()
     assert _assistant_hits("docs/x.md", "Uses " + name + " here.\n") == [("docs/x.md", 1, ASSISTANTS[0])]
     assert _assistant_hits("README.md", "Uses " + name + " here.\n") != []
-    for rel in ("tests/test_x.py", "agentspend/prices.yaml", "docs/setup-x.md"):
+    for rel in ("tests/test_x.py", "tests/fixtures/x.json",
+                "agentspend/prices.yaml", "docs/setup-x.md"):
         assert _assistant_hits(rel, name + "\n") == []
         assert _assistant_hits(rel, ASSISTANTS[1] + "\n") != []
     for rel in ("docs/record-format.md", "CHANGELOG.md", "other/prices.yaml"):

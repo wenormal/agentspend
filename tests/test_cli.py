@@ -90,7 +90,7 @@ def test_ingest_errors(capsys, tmp_path):
     code, _, err = run(capsys, "ingest", str(src), "--format", "xml",
                        "-o", str(tmp_path / "r.jsonl"))
     assert code == 2
-    assert err == 'agentspend: error: unknown format "xml". Choose jsonl or openai.\n'
+    assert err == 'agentspend: error: unknown format "xml". Choose jsonl, openai or claude.\n'
 
 
 def test_ingest_cannot_write(capsys, tmp_path):
@@ -115,7 +115,7 @@ def test_ingest_then_report_end_to_end(capsys, tmp_path):
     assert "unpriced_models: " in text
     code, text, _ = run(capsys, "report", str(out), "--by", "model")
     assert code == 0
-    # bundled price file is empty: every model is unpriced, nothing is zero
+    # the packaged price file has no row for these demo models, nothing is zero
     assert "no model has a price" in " ".join(text.split())
     assert "Spend by model (USD)" in text
     summary = json.loads((tmp_path / "ingest-summary.json").read_text())

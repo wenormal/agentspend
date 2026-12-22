@@ -1,0 +1,5 @@
+{"ts": "2026-12-21T09:15:00Z", "type": "message", "id": "msg_example_01", "model": "claude-sonnet-5-6",
+ "usage": {"input_tokens": 12, "output_tokens": 640, "cache_read_input_tokens": 40000, "cache_creation_input_tokens": 3000,
+           "cache_creation": {"ephemeral_5m_input_tokens": 1000, "ephemeral_1h_input_tokens": 2000},
+           "service_tier": "standard", "speed": "standard", "inference_geo": "global"},
+ "metadata": {"agent": "planner", "project": "docs-site", "task_id": "task-0001"}}

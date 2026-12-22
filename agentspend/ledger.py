@@ -1,0 +1,115 @@
+"""An append-only records file with a budget check over it.
+
+A ledger is a records file in the format of docs/record-format.md, one JSON
+object per line. A ledger that does not exist is an error, never zero spend.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from decimal import Decimal
+from pathlib import Path
+from typing import Iterator
+
+from agentspend import budget, report
+from agentspend.adapters import parse_jsonl
+from agentspend.ingest import read_records
+from agentspend.price import PriceTable, default_prices_path, load_prices
+from agentspend.types import LedgerError, Record, RejectedLine
+
+
+class Ledger:
+    """prices defaults to the packaged price file. budgets has no default."""
+
+    def __init__(
+        self,
+        path: str | Path,
+        prices: PriceTable | None = None,
+        budgets: budget.Budgets | None = None,
+    ) -> None:
+        self.path = Path(path)
+        self.prices = prices if prices is not None else load_prices(default_prices_path())
+        self.budgets = budgets
+
+    def _error(self, reason: str) -> LedgerError:
+        return LedgerError(str(self.path), reason)
+
+    def record(self, rec: Record) -> None:
+        """Append one record as one line, in a single write."""
+        try:
+            line = rec.to_json_line()
+            # A line that cannot be read back would block every later check.
+            parse_jsonl(json.loads(line))
+            data = (line + "\n").encode("utf-8")
+        except (ValueError, TypeError) as exc:
+            raise self._error(f"record not written: {exc}") from None
+        try:
+            fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+            try:
+                written = os.write(fd, data)
+            finally:
+                os.close(fd)
+        except OSError as exc:
+            raise self._error(f"cannot write ledger ({exc.strerror})") from None
+        if written != len(data):
+            raise self._error("only part of the line was written")
+
+    def _require_readable(self) -> None:
+        try:
+            if not self.path.is_file():
+                raise self._error("ledger not found")
+            with open(self.path, "rb"):
+                pass
+        except OSError as exc:
+            raise self._error(f"cannot read ledger ({exc.strerror})") from None
+
+    def _records(self) -> Iterator[Record]:
+        try:
+            yield from read_records(self.path)
+        except RejectedLine as exc:
+            raise self._error(
+                f"line {exc.line_no} cannot be read ({exc.reason})"
+            ) from None
+        except OSError as exc:
+            raise self._error(f"cannot read ledger ({exc.strerror})") from None
+
+    def verdict(
+        self,
+        *,
+        agent: str | None = None,
+        project: str | None = None,
+        estimate: Decimal | int | str = 0,
+        month: str | None = None,
+    ) -> budget.Verdict:
+        """The full answer of budget.check over this ledger."""
+        if self.budgets is None:
+            raise self._error("no budgets were given")
+        self._require_readable()
+        return budget.check(
+            self._records(), self.prices, self.budgets,
+            agent=agent, project=project, estimate=estimate, month=month,
+        )
+
+    def check_budget(
+        self,
+        agent: str | None = None,
+        project: str | None = None,
+        estimate: Decimal | int | str = 0,
+        month: str | None = None,
+    ) -> tuple[bool, str]:
+        """(allowed, reason). Raises LedgerError when it cannot decide."""
+        try:
+            answer = self.verdict(
+                agent=agent, project=project, estimate=estimate, month=month
+            )
+        except budget.CurrencyError as exc:
+            raise self._error(str(exc)) from None
+        if answer.allowed is None:
+            raise self._error(answer.reason)
+        return answer.allowed, answer.reason
+
+    def summary(self, by: str = "agent") -> report.Summary:
+        """Spend grouped by agent, project, model, day or task."""
+        self._require_readable()
+        return report.summarize(self._records(), by, prices=self.prices)

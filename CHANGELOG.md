@@ -21,6 +21,13 @@ All notable changes are listed here. The format follows
 - PyYAML 6.0.5 or newer is required, because 6.0.2 has a known
   denial-of-service bug (CVE-2026-142207).
 - Every amount in a table has the same number of decimals.
+- The ingest summary is named after its records file:
+  `records.ingest-summary.json` for `records.jsonl`.
+- An ingest run that keeps no record is an error with exit code 2.
+- Every error of `ingest` has exit code 2.
+- A token count given as text must be plain digits. A `metadata` agent or
+  project that is not text, and an empty `service_tier`, `speed` or
+  `inference_geo`, are rejected.
 
 ### Fixed
 
@@ -28,6 +35,14 @@ All notable changes are listed here. The format follows
   The demo in v0.1.1 did: 81.99 under a total of 82.00. They now add up.
 - At ingest a record dated before a model's first price row was not
   counted as unpriced.
+- Writing the output over the input lost records. v0.1.1 has this too.
+- One odd line stopped the run and left part of the records file. v0.1.1 has
+  this too.
+- The report could show the counts of another records file. v0.1.1 has this
+  too.
+- A run that wrote no record looked fine. v0.1.1 has this too.
+- A record added to a file with no line end at its end joined the line
+  before it.
 
 ## [0.1.1] - 2026-12-21
 

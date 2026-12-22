@@ -3,6 +3,32 @@
 All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.0] - 2026-12-22
+
+### Added
+
+- A reader for one more maker's responses, named in the maker table.
+- List prices for that maker, each row with its source and date.
+- A price for one-hour cache writes.
+- A price by prompt length.
+- Monthly budgets and `agentspend budget check`.
+- A ledger: a records file with a budget check over it.
+- Three pages in docs: budgets and input formats are new, and the record
+  format page covers the new fields and prices.
+
+### Changed
+
+- PyYAML 6.0.5 or newer is required, because 6.0.2 has a known
+  denial-of-service bug (CVE-2026-142207).
+- Every amount in a table has the same number of decimals.
+
+### Fixed
+
+- The rows of a table could add up to a cent less or more than its total.
+  The demo in v0.1.1 did: 81.99 under a total of 82.00. They now add up.
+- At ingest a record dated before a model's first price row was not
+  counted as unpriced.
+
 ## [0.1.1] - 2026-12-21
 
 ### Added

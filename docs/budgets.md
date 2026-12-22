@@ -41,11 +41,22 @@ The answer is decided in this order:
 2. Priced spend at or over the cap: refused.
 3. A record of that name in that month has no price: cannot decide.
 4. Spend plus the estimate at or over the cap: refused.
-5. Otherwise: allowed.
+5. Spend at the higher cache write price plus the estimate at or over the
+   cap: cannot decide.
+6. Otherwise: allowed.
 
-From 80 percent of the cap on, a warning goes to stderr. Spend and the
-estimate are rounded up and the cap down, so a figure here can be a little
-above the one in the report.
+A cache write with no split is counted at the higher price, so a figure here
+can be above the one in the report. When the two prices give two different
+answers, the check says it cannot decide. A refusal holds at the lower price
+too, and its line shows the lower figure.
+
+```text
+agentspend: error: cannot decide: 1 record of writer in 2026-12 does not say which cache write price applies. Spend is between 0.53 and 0.83 of 0.60 USD.
+```
+
+From 80 percent of the cap on, by the higher figure, a warning goes to stderr.
+Spend and the estimate are rounded up and the cap down, so a figure here can
+also be a little above the one in the report for that reason.
 
 ## Exit codes
 
@@ -77,5 +88,5 @@ echo "go ahead with the call"
   there is not counted, and one written twice is counted twice.
 - A record counts under the name it carries. One with no agent counts under
   `unknown`, so no other cap sees it.
-- A cache write with no 5-minute or 1-hour split is priced at the 5-minute
-  rate, so the spend may be low.
+- A name with no cap is allowed, so a typing error in `--agent` passes; the
+  output says "no cap is set for <name>".

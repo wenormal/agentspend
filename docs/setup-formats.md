@@ -6,8 +6,6 @@ works too, one object per line in each. A line that cannot be read goes to a
 rejects file with its line number and reason. A line with the same id as an
 earlier one is counted as a duplicate and dropped.
 
-The `claude` format is not in v0.1.1. Install from a clone to use it.
-
 ```bash
 agentspend ingest responses.jsonl --format claude -o records.jsonl
 agentspend report records.jsonl --by model
@@ -57,8 +55,9 @@ becomes `unknown`.
   checked for duplicates.
 - No cache count: it means "not reported", not zero, and costs nothing.
 - No `cache_creation`: the split between five-minute and one-hour cache writes
-  is unknown. All writes are priced at the five-minute price, and the report
-  counts them when the two prices differ.
+  is unknown. The report prices all writes at the five-minute price and counts
+  them when the two prices differ. A budget check also tries the one-hour
+  price, see [budgets.md](budgets.md).
 
 A `claude` line is also rejected when the two parts of `cache_creation` do not
 add up to `cache_creation_input_tokens`, when a part is above that total or

@@ -23,7 +23,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install the test libraries
-        run: python -m pip install pytest==8.3.4 PyYAML==6.0.2
+        run: python -m pip install pytest==8.3.4 PyYAML==6.0.5
       - name: Install the package
         run: python -m pip install .
       - name: Run the tests

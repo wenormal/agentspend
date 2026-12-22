@@ -1,19 +1,19 @@
 # agentspend
 
-Prices AI agent usage records, checks monthly budgets and reports spend.
+Prices AI agent usage records, checks monthly budgets and reports spend, in the terminal and on one HTML page.
 
 [![ci](https://github.com/wenormal/agentspend/actions/workflows/ci.yml/badge.svg)](https://github.com/wenormal/agentspend/actions/workflows/ci.yml) MIT licence. Requires Python 3.10 or newer.
 
-Phase 2 of 4. Version v0.2.0. Early release: the parts listed under Works now are tested; the rest is on the roadmap.
+Phase 3 of 4. Version v0.3.0. Early release: the parts listed under Works now are tested; the rest is on the roadmap.
 
 ## Works now
 
 - Ingest generic JSONL, OpenAI-compatible responses and one more maker's responses, named in the maker table.
-- Ingest writes a records file whole or not at all, drops duplicates and flags missing ids.
-- A line that cannot be read is set aside with its number and a reason.
+- Ingest writes a whole records file or none, drops duplicates and sets unreadable lines aside with a reason.
 - Price with a dated table. List prices for one maker ship with their source and date.
 - `agentspend budget check` answers yes, no or cannot decide before a call is made.
 - `agentspend report` by agent, project, model, day or task, and the rows add up to the total.
+- `agentspend html` writes the report as one page that opens offline and has no script.
 
 ## Results
 
@@ -21,15 +21,16 @@ Phase 2 of 4. Version v0.2.0. Early release: the parts listed under Works now ar
 |---|---|---|
 | Job totals | 1,942 of 2,041 costs equal (95.1%) | recorded agent jobs, private log |
 | Message by message | 53 of 54 costs equal (98.1%) | 863 recorded messages, private |
-| 1,000,000-record ingest and report time | Not yet measured, planned for v0.3.0 | None yet |
+| 1,000,000-record run | ingest 56 s, report 30 s, page 41 s, at most 175 MB of memory | synthetic records, can be repeated |
 
-Measured 2026-12-22 UTC on commit 2a17163.
+Measured 2026-12-22 UTC on commit 42b117e.
 
 - Equal means equal to 0.000001 USD, against the cost that the agent runner reported for the job. The cause of the misses is not known.
 - Job totals leaves out 5,355 of 7,396 jobs. With its 115 resumed sessions counted as misses it is 1,942 of 2,156 (90.1%).
 - Message by message covers only jobs whose messages add up to the job's own token totals.
-- Neither is a check against a bill, and the rows are private. The costs worked out by hand in [tests/test_price.py](tests/test_price.py) can be run from here.
-- How each check was done and what it does not show: [docs/checks.md](docs/checks.md).
+- Job totals and Message by message are not checks against a bill, and their rows are private. The costs worked out by hand in [tests/test_price.py](tests/test_price.py) can be run from here.
+- Each 1,000,000-record figure is the slower or larger of two runs on a busy Intel Mac with Python 3.12. Repeat it with `python -m agentspend.bench 1000000`.
+- How each result was measured and what it does not show: [docs/checks.md](docs/checks.md).
 
 ## What you see
 
@@ -68,17 +69,20 @@ Next: agentspend report agentspend-demo/records.jsonl \
   --prices agentspend-demo/prices.yaml --by model
 ```
 
+The demo also writes the report as a page, `agentspend-demo/dashboard.html`.
+
 ## Try it
 
 ```bash
-pip install "git+https://github.com/wenormal/agentspend@v0.2.0"
+pip install "git+https://github.com/wenormal/agentspend@v0.3.0"
 agentspend demo
 ```
 
 From a clone: `pip install .`
 
-The demo writes synthetic records to a folder, then prints the report
-for them: data checks first, spend by agent below.
+The demo writes synthetic records, prices, caps and a page to
+`agentspend-demo`, then prints the report: data checks first, spend by
+agent below. Open `agentspend-demo/dashboard.html` in a browser.
 
 To use your own data, ingest it and report with the packaged prices:
 
@@ -109,14 +113,21 @@ agentspend budget check records.jsonl --agent planner --estimate 0.05
 Exit code 0 is allowed, 1 is refused, 2 is cannot decide or an error
 ([docs/budgets.md](docs/budgets.md)).
 
+Write the report as one page, with the caps:
+
+```bash
+agentspend html records.jsonl --budgets budgets.yaml
+```
+
+What the page shows: [docs/dashboard.md](docs/dashboard.md).
+
 ## Coming next
 
-Next release (v0.3.0):
+Next release (v1.0.0):
 
-- The HTML dashboard.
-- The scale number: ingest and report time for 1,000,000 records.
+- The record format is frozen.
 
-Later phases: [ROADMAP.md](ROADMAP.md).
+The roadmap: [ROADMAP.md](ROADMAP.md).
 
 ## How it works
 
@@ -127,6 +138,8 @@ usage records  one JSON line per model call, any adapter
 price table    dated rows; an unknown model is an error
      |
      +--> report        totals by agent, project and more
+     |
+     +--> html          the report as one page
      |
      +--> budget check  monthly cap: yes, no, cannot decide
 ```
@@ -152,10 +165,11 @@ One-page summary: [docs/QUICKTEACH.md](docs/QUICKTEACH.md).
 
 - Prices are list prices, so discounts, batch, fast mode, regional prices and per-search fees are not in the total.
 - The reader for one more maker's responses, named in the maker table, shows a call marked as batch, another service tier, fast mode or US region as unpriced.
-- A budget check holds nothing back, so two agents that ask at once can both hear yes.
-- Caps are per month, not per session.
+- Caps are per month, not per session. A budget check holds nothing back, so two agents that ask at once can both hear yes.
 - No log tailing, streaming logs or agent session files.
-- No HTML dashboard yet.
+- The page shows agent, project and task names as they are in the records, so read it before you share it.
+- The page shows one moment and does not refresh.
+- Memory grows with the number of call ids and tasks.
 - List prices for one maker only.
 - A rejected line is not counted. The report and the budget check say so when the ingest summary is beside the records file. Without it, a budget check cannot tell whether lines were rejected, and does not say so.
 - Names must match exactly. A budget check allows a name with no cap, unless it differs from a capped name only by case.
@@ -164,11 +178,11 @@ One-page summary: [docs/QUICKTEACH.md](docs/QUICKTEACH.md).
 ## Tests and proof
 
 Run the tests with `make test`. The same command runs in CI on Linux and macOS (Python 3.10 and 3.12); the badge at the top shows its state.
-[CLAIMS.md](CLAIMS.md) lists each claim that has a public record, with its record id. The two checks under Results have none.
+[CLAIMS.md](CLAIMS.md) lists each claim that has a public record, with its record id. Job totals and Message by message, under Results, have none.
 
 ## Releases
 
-[CHANGELOG.md](CHANGELOG.md), [ROADMAP.md](ROADMAP.md). Latest: v0.2.0.
+[CHANGELOG.md](CHANGELOG.md), [ROADMAP.md](ROADMAP.md). Latest: v0.3.0.
 
 ## Contributing
 

@@ -3,6 +3,26 @@
 All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.0] - 2026-12-24
+
+### Added
+
+- `agentspend html` writes the report as one HTML page that opens offline and
+  has no script.
+- `agentspend demo` also writes that page and a file of caps.
+- `python -m agentspend.bench` measures the time and memory of a large
+  synthetic run.
+- [docs/dashboard.md](docs/dashboard.md), on what the page shows.
+- The large run of 1,000,000 records in [docs/checks.md](docs/checks.md).
+
+### Changed
+
+- The demo's data changed, so its figures differ from v0.2.0.
+- The demo refuses a folder with files under its own file names that it did not
+  write. v0.2.0 wrote over them.
+- `report` holds no record in memory.
+- Reading a records file is faster.
+
 ## [0.2.0] - 2026-12-22
 
 ### Added

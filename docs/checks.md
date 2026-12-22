@@ -1,10 +1,11 @@
 # How the costs were checked
 
-Measured 2026-12-22 UTC on commit 2a17163.
+Measured 2026-12-22 UTC on commit 42b117e.
 
 Two checks compare the costs worked out by this code with the costs that the
 agent runner reported. Equal means equal to 0.000001 USD. Both were run again
-on commit 2a17163 on 2026-12-22 UTC with the same counts.
+on commit 42b117e on 2026-12-22 UTC with the same counts. A third section, the
+large run, measures time and memory, not costs.
 
 ## Job totals
 
@@ -55,8 +56,35 @@ The cause is not known.
 does not show that a log holds every message. All cache writes were one-hour
 writes, so the five-minute price is not checked.
 
-## What neither check is
+## The large run
 
-Neither is a check against a bill. The rows are private, so these counts
-cannot be repeated from here. What you can run instead are the costs worked
+**Measured.** Wall time, CPU time and peak memory of `ingest`, `report` and
+`html`, each in a process of its own, on 2026-12-22 UTC on commit 42b117e.
+
+```sh
+python -m agentspend.bench 1000000
+```
+
+**How many.** Two runs, one after the other. Each run had 1,000,000 lines:
+999,900 records and 100 duplicates. In both, the totals of the report and the
+page were equal. The usage file was 373.49 MB and the page 0.03 MB.
+
+| step | run 1: wall s, CPU s, peak MB | run 2: wall s, CPU s, peak MB |
+|---|---|---|
+| ingest | 55.79, 53.90, 156.5 | 52.67, 51.30, 156.5 |
+| report | 29.09, 28.91, 79.8 | 29.54, 29.37, 77.6 |
+| html | 40.23, 40.06, 168.9 | 39.30, 39.04, 174.9 |
+
+The machine was a Mac with an Intel Xeon W (10 cores, 3.0 GHz) and Python
+3.12.16. It had other work, with a load average of 10 to 16, and the runs had
+the lowest priority. The README shows the larger wall time and peak memory of
+the two runs, rounded up to whole seconds and MB.
+
+**Does not show.** The records are synthetic, with 3 models, 4 agents and 60
+days. It is one machine. Other input formats were not measured.
+
+## What neither cost check is
+
+Neither cost check is a check against a bill. Their rows are private, so these
+counts cannot be repeated from here. What you can run instead are the costs worked
 out by hand in [tests/test_price.py](../tests/test_price.py).

@@ -1,14 +1,17 @@
 """The numbers in the README, the one-page summary and checks.md match."""
 
+import math
 import re
 from pathlib import Path
 
+from agentspend import cli, html
 from test_readme_table import section, table_rows
 
 ROOT = Path(__file__).resolve().parent.parent
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 QUICK = (ROOT / "docs" / "QUICKTEACH.md").read_text(encoding="utf-8")
 CHECKS = (ROOT / "docs" / "checks.md").read_text(encoding="utf-8")
+PAGE_DOC = (ROOT / "docs" / "dashboard.md").read_text(encoding="utf-8")
 NUMBER = re.compile(r"\d[\d,.]*\d|\d")
 
 
@@ -42,11 +45,47 @@ def test_every_number_matches():
     assert a == b and a
 
 
-def test_a_row_that_is_not_measured_says_when():
-    pending = [r for r in readme_results().values() if r.startswith("Not ")]
-    assert pending
-    for result in pending:
-        assert re.fullmatch(r"Not yet measured, planned for v\d+\.\d+\.\d+", result)
+def test_the_large_run_row_is_the_larger_of_the_two_runs():
+    large = section(CHECKS, "The large run")
+    runs = {
+        cells[0]: [[float(v) for v in cell.split(",")] for cell in cells[1:]]
+        for cells in table_rows(large)
+    }
+    assert list(runs) == ["ingest", "report", "html"]
+    assert all(len(two) == 2 for two in runs.values())
+    wall = {step: math.ceil(max(run[0] for run in two)) for step, two in runs.items()}
+    peak = math.ceil(max(run[2] for two in runs.values() for run in two))
+    expected = (f"ingest {wall['ingest']} s, report {wall['report']} s, "
+                f"page {wall['html']} s, at most {peak} MB of memory")
+    assert readme_results()["1,000,000-record run"] == expected
+    assert quick_results()["1,000,000-record run"] == expected
+    assert "1,000,000 lines: 999,900 records and 100 duplicates" in flat(large)
+    assert "python -m agentspend.bench 1000000" in large
+    assert "python -m agentspend.bench 1000000" in section(README, "Results")
+
+
+def test_the_page_doc_names_the_flags_of_the_help(capsys):
+    flag = re.compile(r"(?<![\w-])(--[a-z][a-z-]*|-[a-z])(?![\w-])")
+    assert cli.main(["html", "--help"]) == 0
+    options = capsys.readouterr().out.split("\noptions:\n")[1]
+    in_help = set()
+    for line in options.splitlines():
+        if line.startswith("  -"):
+            in_help |= set(flag.findall(re.split(r"\s{2,}", line.strip())[0]))
+    assert "--as-of" in in_help
+    assert set(flag.findall(PAGE_DOC)) == in_help
+
+
+def test_the_page_doc_has_the_cuts_of_the_code():
+    text = flat(PAGE_DOC)
+    for sentence in (
+        f"The chart shows the last {html.CHART_DAYS} days.",
+        f"show {html.TOP_ROWS} rows, then one row, Other.",
+        f"It holds {html.ALL_ROWS} rows, then Other.",
+        f"The task table shows {html.TASK_ROWS} tasks, then Other.",
+    ):
+        assert sentence in text
+    assert len(PAGE_DOC.splitlines()) <= 90
 
 
 def test_all_pages_say_when_and_on_what_it_was_measured():
@@ -150,8 +189,8 @@ def test_the_summary_quotes_the_same_counts():
 def test_results_stays_short_under_the_table():
     lines = section(README, "Results").splitlines()
     under = [l for l in lines if not l.startswith("|")]
-    assert len([w for w in " ".join(under).split() if w != "-"]) <= 130
-    assert len([l for l in under if l.startswith("- ")]) == 5
+    assert len([w for w in " ".join(under).split() if w != "-"]) <= 160
+    assert len([l for l in under if l.startswith("- ")]) <= 6
 
 
 def test_design_choices_are_the_same_bullets():
@@ -162,5 +201,6 @@ def test_design_choices_are_the_same_bullets():
 
 def test_no_reproduce_block_because_the_rows_are_private():
     assert "Reproduce" not in README
-    assert "the rows are private" in flat_results()
+    assert ("Job totals and Message by message are not checks against a bill, "
+            "and their rows are private.") in flat_results()
     assert "cannot be repeated from here" in flat(CHECKS)

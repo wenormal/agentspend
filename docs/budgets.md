@@ -43,6 +43,9 @@ Give `--agent` or `--project`, never both. `--estimate` is what you expect the
 next call to cost. `--budgets` and `--prices` name other files, and
 `--month YYYY-MM` another month.
 
+The page of `agentspend html` shows the same answers for each cap, with an
+estimate of 0 ([dashboard.md](dashboard.md)).
+
 An estimate has at most 12 digits before the point, else the exit code is 2.
 One with more than 12 decimals is rounded up to 12, so a sum such as
 `0.30000000000000004` printed by a program still works.

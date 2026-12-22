@@ -89,9 +89,19 @@ class Record:
     cache_write_tokens: int | None
     reported_cost: Decimal | None
     synthetic: bool = False
+    cache_write_1h_tokens: int | None = None
 
     def __post_init__(self) -> None:
         self.ts = _parse_ts(self.ts)
+        part = self.cache_write_1h_tokens
+        if part is None:
+            return
+        if self.cache_write_tokens is None:
+            raise ValueError("cache_write_1h_tokens needs cache_write_tokens")
+        if part < 0:
+            raise ValueError("cache_write_1h_tokens must be zero or more")
+        if part > self.cache_write_tokens:
+            raise ValueError("cache_write_1h_tokens is above cache_write_tokens")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -107,6 +117,7 @@ class Record:
             "output_tokens": self.output_tokens,
             "cache_read_tokens": self.cache_read_tokens,
             "cache_write_tokens": self.cache_write_tokens,
+            "cache_write_1h_tokens": self.cache_write_1h_tokens,
             "reported_cost": (
                 None if self.reported_cost is None else str(self.reported_cost)
             ),
@@ -151,6 +162,9 @@ class Record:
             cache_write_tokens=_opt_int(data.get("cache_write_tokens"), "cache_write_tokens"),
             reported_cost=_opt_decimal(data.get("reported_cost"), "reported_cost"),
             synthetic=synthetic,
+            cache_write_1h_tokens=_opt_int(
+                data.get("cache_write_1h_tokens"), "cache_write_1h_tokens"
+            ),
         )
 
     @classmethod

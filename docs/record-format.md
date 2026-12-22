@@ -18,14 +18,24 @@ is `agentspend.types.Record`.
 | `output_tokens` | integer | required | Output tokens. |
 | `cache_read_tokens` | integer or null | optional | Tokens read from cache. |
 | `cache_write_tokens` | integer or null | optional | Tokens written to cache. |
+| `cache_write_1h_tokens` | integer or null | optional | The part of `cache_write_tokens` written to a cache kept for one hour. Zero or more, never above `cache_write_tokens`, and null when `cache_write_tokens` is null. |
 | `reported_cost` | decimal string or null | optional | Cost the source itself reported. Kept as a string so no precision is lost; read as `Decimal`. |
 | `synthetic` | boolean | optional | True for demo data. Defaults to false. |
 
 ## The None rule for cache fields
 
-`null` (or an absent key) in `cache_read_tokens` or `cache_write_tokens`
-means "the source did not report this". It is never turned into `0`. A zero
-means the source reported zero. Reports must keep the two apart.
+`null` (or an absent key) in `cache_read_tokens`, `cache_write_tokens` or
+`cache_write_1h_tokens` means "the source did not report this". It is never
+turned into `0`. A zero means the source reported zero. Reports must keep the
+two apart.
+
+## Why there are two cache write counts
+
+A cache can be kept for five minutes or for one hour, and a one-hour write
+can cost more. `cache_write_tokens` counts every token written.
+`cache_write_1h_tokens` says how many of those went to the one-hour cache, so
+the rest were five-minute writes. When a source does not say, the field stays
+null and is not guessed.
 
 ## The UTC rule
 

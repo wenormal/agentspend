@@ -14,7 +14,7 @@ from typing import Iterator
 
 from agentspend import budget, report
 from agentspend.adapters import parse_jsonl
-from agentspend.ingest import read_records
+from agentspend.ingest import in_groups, read_records
 from agentspend.price import PriceTable, default_prices_path, load_prices
 from agentspend.types import LedgerError, Record, RejectedLine
 
@@ -78,7 +78,7 @@ class Ledger:
 
     def _records(self) -> Iterator[Record]:
         try:
-            yield from read_records(self.path)
+            yield from in_groups(read_records(self.path))
         except RejectedLine as exc:
             raise self._error(
                 f"line {exc.line_no} cannot be read ({exc.reason})"

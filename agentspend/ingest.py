@@ -113,10 +113,16 @@ def _no_repeats(pairs: list[tuple[str, object]]) -> dict:
     return obj
 
 
+# One decoder for every line: json.loads would make a new one each time.
+_DECODER = json.JSONDecoder(object_pairs_hook=_no_repeats)
+_BOM_REASON = "not valid JSON: Unexpected UTF-8 BOM (decode using utf-8-sig)"
+
+
 def _read_line(
     raw: str,
     adapter: Callable[..., Record],
     context: Mapping[str, str] | None,
+    jsonl: bool,
 ) -> tuple[Record | str, dict]:
     """A Record, or the reason this line cannot become one. Never raises.
 
@@ -124,7 +130,10 @@ def _read_line(
     """
     try:
         try:
-            obj = json.loads(raw, object_pairs_hook=_no_repeats)
+            # json.loads says this about a byte order mark; decode does not.
+            if raw.startswith("\ufeff"):
+                return _BOM_REASON, {}
+            obj = _DECODER.decode(raw)
         except json.JSONDecodeError as exc:
             return f"not valid JSON: {exc.msg}", {}
         except ValueError as exc:
@@ -133,7 +142,9 @@ def _read_line(
             return "a number is too long to read", {}
         record = adapter(obj, context)
         # Text with half of a surrogate pair cannot be written as UTF-8.
-        record.to_json_line().encode("utf-8")
+        # In jsonl it can only come from an escape, so most lines skip this.
+        if not jsonl or "\\u" in raw:
+            record.to_json_line().encode("utf-8")
         return record, obj
     except BadRecord as exc:
         return str(exc).encode("utf-8", "backslashreplace").decode("utf-8"), {}
@@ -169,7 +180,7 @@ def _scan(
                         raw = chunk.decode("utf-8", errors="replace").rstrip("\r\n")
                         yield source, line_no, raw, "not valid JSON: invalid UTF-8", ()
                         continue
-                    result, obj = _read_line(raw, adapter, context)
+                    result, obj = _read_line(raw, adapter, context, fmt == "jsonl")
                     unknown = () if fmt != "jsonl" else tuple(
                         key for key in obj if key not in _RECORD_KEYS
                     )
@@ -206,6 +217,24 @@ def read_records(
             raise RejectedLine(line_no, result)
         else:
             on_reject(source, line_no, result, raw)
+
+
+def in_groups(records: Iterable[Record]) -> Iterator[Record]:
+    """Yield the same records, read 64 at a time, which makes adding up faster.
+
+    An error from the source is raised after the records read before it.
+    """
+    group: list[Record] = []
+    try:
+        for record in records:
+            group.append(record)
+            if len(group) == 64:
+                yield from group
+                group.clear()
+    except Exception:
+        yield from group
+        raise
+    yield from group
 
 
 def _same(a: Path, b: Path) -> bool:

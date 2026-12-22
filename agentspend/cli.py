@@ -32,8 +32,8 @@ from agentspend.adapters import ADAPTERS
 from agentspend.fmt import one_line
 from agentspend.money import exact
 from agentspend.ingest import (
-    OLD_SUMMARY_NAME, IngestError, _own_file, _same, _Staged, ingest, read_records,
-    read_summary, summary_lines, summary_path,
+    OLD_SUMMARY_NAME, IngestError, _own_file, _same, _Staged, in_groups, ingest,
+    read_records, read_summary, summary_lines, summary_path,
 )
 from agentspend.html import render_html
 from agentspend.ledger import Ledger
@@ -104,9 +104,10 @@ def _build_parser() -> argparse.ArgumentParser:
     h.add_argument("--as-of", metavar="TIME",
                    help="report time as YYYY-MM-DDTHH:MM:SSZ (default: now)")
     h.add_argument("--stale-after", default=_STALE_AFTER, metavar="DAYS",
-                   help="age of the newest record that is warned about (default: 7)")
+                   help="warn when the newest record is more than this many days old "
+                        "(default: 7)")
 
-    d = sub.add_parser("demo", help="write synthetic data and print its report")
+    d = sub.add_parser("demo", help="write synthetic data, print its report and write its page")
     d.add_argument("--out", default="agentspend-demo", metavar="DIR",
                    help="folder to write (default: agentspend-demo)")
 
@@ -231,7 +232,7 @@ def _print_report(
 ) -> None:
     with _reading(records_path):
         summary = report.summarize(
-            read_records(records_path), by, since, until, table
+            in_groups(read_records(records_path)), by, since, until, table
         )
     lines = report.render(
         summary,
@@ -306,7 +307,10 @@ def _check_demo_folder(out: Path) -> None:
 
     The first line of the demo's price file tells its folder apart.
     """
-    names = ("records.jsonl", _DEFAULT_PRICES_NAME, _DEMO_BUDGETS_NAME, _DEMO_PAGE_NAME)
+    names = (
+        "records.jsonl", "demo-source.jsonl", _DEFAULT_PRICES_NAME,
+        _DEMO_BUDGETS_NAME, _DEMO_PAGE_NAME,
+    )
     if not any(os.path.lexists(out / name) for name in names):
         return
     prices, head = out / _DEFAULT_PRICES_NAME, _DEMO_PRICES_HEAD.encode()
@@ -417,7 +421,8 @@ def _write_page(
     try:
         with _reading(records_path):
             collected = report.collect(
-                read_records(records_path), table, since, until, budgets=budgets
+                in_groups(read_records(records_path)), table, since, until,
+                budgets=budgets,
             )
     except budget.CurrencyError as exc:
         raise CliError(str(exc)) from None

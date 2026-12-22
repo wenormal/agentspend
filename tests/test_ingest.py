@@ -533,3 +533,127 @@ def test_a_folder_run_takes_capital_endings(tmp_path):
     write_lines(folder / "a.JSONL", [good("a")])
     write_lines(folder / "b.JSON", [good("b")])
     assert ingest(folder, "jsonl", tmp_path / "records.jsonl").records_written == 2
+
+
+def odd(**changes):
+    """One good line, with some values changed. None takes a key away."""
+    data = dict(
+        call_id="c1", ts="2026-11-01T00:00:00Z", agent="a", project="p",
+        task_id="t", maker="m", model="x", input_tokens=1, output_tokens=1,
+    )
+    data.update(changes)
+    return json.dumps({k: v for k, v in data.items() if v is not None})
+
+
+def raw_value(key, text):
+    """A good line with the JSON text of one value put in as written."""
+    return odd(**{key: "@@"}).replace('"@@"', text)
+
+
+BOM = "not valid JSON: Unexpected UTF-8 BOM (decode using utf-8-sig)"
+HALF = "text holds half of a surrogate pair"
+NOT_OBJECT = "not valid JSON: expected a JSON object"
+NO_VALUE = "not valid JSON: Expecting value"
+EXTRA = "not valid JSON: Extra data"
+NO_NAME = "not valid JSON: Expecting property name enclosed in double quotes"
+TOO_LONG = "a number is too long to read"
+DEEP = "nesting is too deep"
+# (line, reason today). None means the line becomes a record.
+REASON_LINES = [
+    ("this line is not json", NO_VALUE),
+    ('{"a":}', NO_VALUE),
+    ("﻿" + odd(), BOM),
+    ("﻿", BOM),
+    (" ﻿" + odd(), NO_VALUE),
+    ("\x0c" + odd(), NO_VALUE),
+    (odd() + " x", EXTRA),
+    (odd() + odd(), EXTRA),
+    (odd() + "﻿", EXTRA),
+    ("{", NO_NAME),
+    ("{'a': 1}", NO_NAME),
+    ('"abc', "not valid JSON: Unterminated string starting at"),
+    ('{"a": "\t"}', "not valid JSON: Invalid control character at"),
+    ('{"a": "\\x"}', "not valid JSON: Invalid \\escape"),
+    ('{"a": "\\uZZZZ"}', "not valid JSON: Invalid \\uXXXX escape"),
+    ('{"a" 1}', "not valid JSON: Expecting ':' delimiter"),
+    ('{"a": 1 "b": 2}', "not valid JSON: Expecting ',' delimiter"),
+    ("[1, 2]", NOT_OBJECT),
+    ("1", NOT_OBJECT),
+    ("null", NOT_OBJECT),
+    ('"text"', NOT_OBJECT),
+    ("9" * 5000, TOO_LONG),
+    (raw_value("input_tokens", "9" * 5000), TOO_LONG),
+    ("[" * 100_000, DEEP),
+    ('{"a":' * 100_000, DEEP),
+    ('{"a": 1, "a": 2}', "key given twice: a"),
+    ('{"\\ud800": 1, "\\ud800": 2}', "key given twice:  "),
+    ("{}", "missing field: ts"),
+    (odd(agent=None), "missing field: agent"),
+    (odd(ts="soon"), "bad timestamp: soon"),
+    (odd(ts="2026-11-01T00:00:00"), "timestamp has no timezone"),
+    (odd(input_tokens=-1), "negative token count"),
+    (odd(input_tokens=1.5), "bad value: input_tokens must be an integer"),
+    (odd(output_tokens=True), "bad value: output_tokens must be an integer"),
+    (raw_value("input_tokens", "NaN"), "bad value: input_tokens must be an integer"),
+    (odd(synthetic="yes"), "bad value: synthetic must be true or false"),
+    (odd(agent=""), "bad value: agent must be a non-empty string"),
+    (odd(call_id=5), "bad value: call_id must be a string"),
+    (odd(reported_cost="abc"), "bad value: reported_cost must be a number"),
+    (odd(cache_write_1h_tokens=1),
+     "bad value: cache_write_1h_tokens needs cache_write_tokens"),
+    (raw_value("agent", '"\\ud800"'), HALF),
+    (raw_value("agent", '"\\uDFFF"'), HALF),
+    (raw_value("call_id", '"a\\udc00b"'), HALF),
+    (raw_value("session_id", '"\\ude00\\ud83d"'), HALF),
+    (raw_value("agent", '"\\ud83d\\ude00"'), None),
+    (raw_value("agent", '"\\\\ud800"'), None),
+    (raw_value("agent", '"\\u0041"'), None),
+    (odd(note="\ud800"), None),
+    ("  " + odd() + "  ", None),
+    (odd(call_id=""), None),
+]
+
+
+def test_each_odd_line_keeps_its_reason(tmp_path):
+    src = tmp_path / "odd.jsonl"
+    # A good line first, so that a byte order mark is never at the file start.
+    lines = [odd()] + [line for line, _ in REASON_LINES]
+    src.write_bytes("".join(line + "\n" for line in lines).encode("utf-8")
+                    + b'{"a": "\xff"}\n')
+    got = {}
+    records = list(read_records(
+        src, on_reject=lambda source, n, reason, raw: got.update({n: reason})
+    ))
+    want = {n: why for n, (_, why) in enumerate(REASON_LINES, 2) if why is not None}
+    want[len(lines) + 1] = "not valid JSON: invalid UTF-8"
+    assert len(REASON_LINES) >= 30 and got == want
+    assert len(records) == len(lines) + 1 - len(want)
+    agents = [r.agent for r in records]
+    assert "\U0001F600" in agents and "\\ud800" in agents and "A" in agents
+
+
+def test_rejects_and_records_come_in_file_order(tmp_path):
+    src = tmp_path / "u.jsonl"
+    src.write_text("".join(
+        ("bad" if n % 50 == 3 else odd(call_id=str(n))) + "\n" for n in range(1, 201)
+    ))
+    seen = []
+    records = read_records(src, on_reject=lambda s, n, reason, raw: seen.append(n))
+    next(records)
+    assert seen == []  # one record at a time: line 3 is not read yet
+    seen.append(1)
+    for record in records:
+        seen.append(int(record.call_id))
+    assert seen == list(range(1, 201))
+
+
+def test_groups_keep_order_and_raise_after_the_records_before(tmp_path):
+    src = tmp_path / "u.jsonl"
+    src.write_text("".join(odd(call_id=str(n)) + "\n" for n in range(200)) + "bad\n")
+    got = []
+    with pytest.raises(RejectedLine) as caught:
+        for record in ingest_module.in_groups(read_records(src)):
+            got.append(int(record.call_id))
+    assert got == list(range(200)) and caught.value.line_no == 201
+    for n in (0, 1, 63, 64, 65, 128):
+        assert list(ingest_module.in_groups(iter(range(n)))) == list(range(n))

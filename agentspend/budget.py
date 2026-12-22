@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from agentspend.fmt import one_line
 from agentspend.money import check_amount, exact, round_up
@@ -218,10 +218,16 @@ def _needs_fine(*values: Decimal) -> bool:
     return any(0 < v < _CENT for v in values)
 
 
+def _refusal_figures(
+    spent: Decimal, cap: Decimal, estimate: Decimal
+) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+    unit = _FINE if _needs_fine(spent, cap, estimate) else _CENT
+    return _rounded(spent, cap, estimate, unit)
+
+
 def _refusal(spent: Decimal, cap: Decimal, estimate: Decimal, currency: str) -> str:
     """The line for a refusal. A zero estimate is not mentioned."""
-    unit = _FINE if _needs_fine(spent, cap, estimate) else _CENT
-    s, c, e, _ = _rounded(spent, cap, estimate, unit)
+    s, c, e, _ = _refusal_figures(spent, cap, estimate)
     head = f"spent {s:,f} of {c:,f} {currency}"
     if spent >= cap:
         return f"{head}. The cap is reached."
@@ -229,19 +235,39 @@ def _refusal(spent: Decimal, cap: Decimal, estimate: Decimal, currency: str) -> 
     return f"{head}{call}. It would reach the cap."
 
 
-def _room(spent: Decimal, cap: Decimal, estimate: Decimal, currency: str) -> str:
-    """The line for a yes: what is spent and what is left."""
+def _room_figures(
+    spent: Decimal, cap: Decimal, estimate: Decimal
+) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+    """spent, cap, estimate and left for a yes, with something left to show."""
     fine = _needs_fine(spent, cap, estimate, cap - spent - estimate)
     for places in _PLACES[1 if fine else 0:]:
-        s, c, e, left = _rounded(spent, cap, estimate, Decimal(1).scaleb(-places))
-        if left > 0:
-            break
-    else:
-        s, c, e, left = spent, cap, estimate, cap - spent - estimate
+        figures = _rounded(spent, cap, estimate, Decimal(1).scaleb(-places))
+        if figures[3] > 0:
+            return figures
+    return spent, cap, estimate, cap - spent - estimate
+
+
+def _room(spent: Decimal, cap: Decimal, estimate: Decimal, currency: str) -> str:
+    """The line for a yes: what is spent and what is left."""
+    s, c, e, left = _room_figures(spent, cap, estimate)
     head = f"spent {s:,f} of {c:,f} {currency}"
     if estimate:
         return f"{head}, this call {e:,f}, left after it {left:,f}"
     return f"{head}, left {left:,f}"
+
+
+def _between_figures(
+    low: Decimal, high: Decimal, cap: Decimal, estimate: Decimal
+) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+    """low, high, cap and estimate as printed."""
+    fine = _needs_fine(low, high, cap, estimate) or (
+        low.quantize(_CENT, rounding=ROUND_CEILING)
+        == high.quantize(_CENT, rounding=ROUND_CEILING)
+    )
+    unit = _FINE if fine else _CENT
+    lo = low.quantize(unit, rounding=ROUND_CEILING)
+    hi, c, e, _ = _rounded(high, cap, estimate, unit)
+    return lo, hi, c, e
 
 
 def _between(
@@ -251,15 +277,62 @@ def _between(
 
     A zero estimate is not mentioned.
     """
-    fine = _needs_fine(low, high, cap, estimate) or (
-        low.quantize(_CENT, rounding=ROUND_CEILING)
-        == high.quantize(_CENT, rounding=ROUND_CEILING)
-    )
-    unit = _FINE if fine else _CENT
-    lo = low.quantize(unit, rounding=ROUND_CEILING)
-    hi, c, e, _ = _rounded(high, cap, estimate, unit)
+    lo, hi, c, e = _between_figures(low, high, cap, estimate)
     call = f", this call {e:,f}" if estimate else ""
     return f"Spend is between {lo:,f} and {hi:,f} of {c:,f} {currency}{call}."
+
+
+@exact
+def percent_used(spent: Decimal, cap: Decimal) -> Decimal:
+    """spent as a percent of cap with one decimal, rounded down."""
+    return (spent * 100 / cap).quantize(Decimal("0.1"), rounding=ROUND_FLOOR)
+
+
+@exact
+def shown_figures(answer: Verdict) -> tuple[str, str, Decimal]:
+    """The spend and cap that budget check prints for a capped name, and percent.
+
+    A yes shows the higher spend. A no and a cannot decide show the lower one.
+    """
+    cap, estimate = answer.cap, answer.estimate
+    spent = answer.spent_high if answer.allowed else answer.spent
+    if answer.allowed:
+        s, c = _room_figures(spent, cap, estimate)[:2]
+    elif answer.allowed is None and not answer.unpriced.count:
+        s, _, c, _ = _between_figures(spent, answer.spent_high, cap, estimate)
+    else:
+        s, c = _refusal_figures(spent, cap, estimate)[:2]
+    return f"{s:,f}", f"{c:,f}", percent_used(spent, cap)
+
+
+def others_note(answer: Verdict, form: Callable[[str], str]) -> str:
+    """The records under names close to the capped one. form writes a name."""
+    n = sum(count for _, count in answer.others)
+    under = ", ".join(form(other) for other, _ in answer.others)
+    what = "record" if n == 1 else "records"
+    return (
+        f"{n:,} {what} of {answer.month} under {under} "
+        f"{'is' if n == 1 else 'are'} not counted for {form(answer.name)}"
+    )
+
+
+def reason_parts(answer: Verdict) -> list[tuple[str, bool]]:
+    """The reason of a cannot decide, cut so that each name stands alone.
+
+    Each part is (text, True when it is a name).
+    """
+    head, tail = answer.reason.split(" of ", 1)
+    name = one_line(answer.name)
+    tail = tail[len(name):]
+    parts = [(f"{head} of ", False), (name, True)]
+    if not answer.unpriced.count:
+        return parts + [(tail, False)]
+    parts.append((tail[: tail.index("(") + 1], False))
+    for i, model in enumerate(answer.unpriced.models):
+        if i:
+            parts.append((", ", False))
+        parts.append((one_line(model), True))
+    return parts + [("). Add a price row.", False)]
 
 
 class Sums:

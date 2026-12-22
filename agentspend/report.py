@@ -148,6 +148,10 @@ class Collected:
             no_task_records=self._no_task_records if by == "task" else 0,
         )
 
+    def cap_kinds(self) -> list[str]:
+        """agent or project for each Verdict of caps, in the same order."""
+        return [] if self._budgets is None else [kind for kind, _ in self._budgets.caps]
+
     def caps(self, month: str) -> list[budget.Verdict]:
         """One Verdict per cap for the whole month and an estimate of zero.
 
@@ -408,41 +412,70 @@ def rejected_lines(ingest: Mapping | None) -> int:
     return ingest["rejected"]
 
 
-def _total_line(s: Summary, prices_name: str, rejected: int) -> list[str]:
-    lost = []
-    if rejected:
-        lost.append(fmt.plural(rejected, "line was rejected", "lines were rejected"))
+def incomplete_reasons(s: Summary, rejected: int) -> list[str]:
+    """Why the total leaves something out. Empty when it leaves out nothing."""
+    why = []
     if s.total is None:
-        why = ", ".join(["no model has a price", *lost])
+        why.append("no model has a price")
+    elif s.unpriced:
+        n = len(s.unpriced)
+        why.append("1 model has no price" if n == 1 else f"{n:,} models have no price")
+    if rejected:
+        why.append(fmt.plural(rejected, "line was rejected", "lines were rejected"))
+    return why
+
+
+def _total_line(s: Summary, prices_name: str, rejected: int) -> list[str]:
+    why = ", ".join(incomplete_reasons(s, rejected))
+    if s.total is None:
         return _field(
             "Total spend:", fmt.NA,
             f"(incomplete: {why}. Add rows to {fmt.one_line(prices_name)}.)",
         )
     amount = fmt.format_amount(s.total, s.currency)
-    n = len(s.unpriced)
-    if n:
-        who = "1 model has no price" if n == 1 else f"{n:,} models have no price"
-        lost.insert(0, who)
-    if not lost:
+    if not why:
         return _field("Total spend:", amount)
-    return _field("Total spend:", amount, f"(incomplete: {', '.join(lost)})")
+    return _field("Total spend:", amount, f"(incomplete: {why})")
+
+
+def cost_per_task_note(s: Summary) -> str:
+    """What the cost per task is the mean of."""
+    if s.cost_per_task is None:
+        return "no task has every call priced"
+    if s.tasks_priced == s.tasks_total:
+        return f"mean over {fmt.plural(s.tasks_priced, 'task', 'tasks')}"
+    priced = fmt.plural(s.tasks_priced, "fully priced task", "fully priced tasks")
+    return f"mean over {priced}"
 
 
 def _cost_per_task_line(s: Summary) -> list[str]:
-    if s.cost_per_task is None:
-        return _field("Cost per task:", fmt.NA, "(no task has every call priced)")
     amount = fmt.format_amount(s.cost_per_task, s.currency)
-    if s.tasks_priced == s.tasks_total:
-        note = f"(mean over {fmt.plural(s.tasks_priced, 'task', 'tasks')})"
-    else:
-        priced = fmt.plural(s.tasks_priced, "fully priced task", "fully priced tasks")
-        note = f"(mean over {priced})"
-    return _field("Cost per task:", amount, note)
+    return _field("Cost per task:", amount, f"({cost_per_task_note(s)})")
+
+
+def period(s: Summary) -> tuple[date, date]:
+    """The first and last UTC day of the report. The ledger must have records.
+
+    With no record in the period, a side that was not given is that of the ledger.
+    """
+    first = s.first_ts or s.ledger_first
+    last = s.last_ts or s.ledger_last
+    return (
+        s.since or first.astimezone(timezone.utc).date(),
+        s.until or last.astimezone(timezone.utc).date(),
+    )
+
+
+def ledger_holds(s: Summary) -> str:
+    """The count and the days of the whole ledger."""
+    return (
+        f"{fmt.plural(s.ledger_records, 'record', 'records')} "
+        f"from {_utc_day(s.ledger_first)} to {_utc_day(s.ledger_last)}"
+    )
 
 
 def _overview(s: Summary, prices_name: str, rejected: int) -> list[str]:
-    start = s.since or s.first_ts.astimezone(timezone.utc).date()
-    end = s.until or s.last_ts.astimezone(timezone.utc).date()
+    start, end = period(s)
     lines = ["Agent spend report"]
     lines += _field("Period:", f"{start.isoformat()} to {end.isoformat()} (UTC)")
     lines += _field("Records:", fmt.format_count(s.records))
@@ -461,13 +494,36 @@ def _overview(s: Summary, prices_name: str, rejected: int) -> list[str]:
     return lines
 
 
+MISSING_CALL_ID_NOTE = "counted in totals, cannot be checked for duplicates"
+UNSPLIT_NOTE = "priced at the 5-minute rate, so the total may be low"
+
+
+def cost_left_out(unpriced: Mapping[str, int]) -> str:
+    whose = "its" if sum(unpriced.values()) == 1 else "their"
+    return f"{whose} cost is not in the total"
+
+
+def summary_problem(ingest: Mapping | None) -> tuple[str, str] | None:
+    """Why the ingest counts are unknown, in two parts, or None."""
+    if ingest is None:
+        return (
+            "Ingest summary not found: rejected lines and dropped duplicates",
+            "are unknown.",
+        )
+    if not readable(ingest):
+        return (
+            "Ingest summary cannot be read: rejected lines and dropped",
+            "duplicates are unknown.",
+        )
+    return None
+
+
 def _checks(s: Summary, ingest: Mapping | None) -> list[str]:
     lines = ["", "Data checks"]
     m = s.missing_call_id
     if m:
         lines += fmt.wrap_field(
-            f"  missing_call_id: {m:,}",
-            "(counted in totals, cannot be checked for duplicates)", 4,
+            f"  missing_call_id: {m:,}", f"({MISSING_CALL_ID_NOTE})", 4
         )
     else:
         lines.append("  missing_call_id: 0")
@@ -481,26 +537,18 @@ def _checks(s: Summary, ingest: Mapping | None) -> list[str]:
         ]
         head = f"  unpriced_models: {n:,}"
         if n == 1:
-            whose = "its" if sum(s.unpriced.values()) == 1 else "their"
             lines += fmt.wrap_field(
-                head, f"({parts[0]}; {whose} cost is not in the total)", 4
+                head, f"({parts[0]}; {cost_left_out(s.unpriced)})", 4
             )
         else:
-            lines.append(f"{head} (their cost is not in the total)")
+            lines.append(f"{head} ({cost_left_out(s.unpriced)})")
             lines += [f"    {p}" for p in parts]
     if s.cache_writes_unsplit:
         lines.append(f"  cache_writes_unsplit: {s.cache_writes_unsplit:,}")
-        lines.append("    (priced at the 5-minute rate, so the total may be low)")
-    if ingest is None:
-        lines.append(
-            "  Ingest summary not found: rejected lines and dropped duplicates"
-        )
-        lines.append("    are unknown.")
-    elif not readable(ingest):
-        lines.append(
-            "  Ingest summary cannot be read: rejected lines and dropped"
-        )
-        lines.append("    duplicates are unknown.")
+        lines.append(f"    ({UNSPLIT_NOTE})")
+    problem = summary_problem(ingest)
+    if problem:
+        lines += [f"  {problem[0]}", f"    {problem[1]}"]
     else:
         lines.append(f"  duplicates_dropped: {ingest['duplicates_dropped']:,}")
         lines.append(f"  rejected: {ingest['rejected']:,}")
@@ -518,6 +566,7 @@ def _fold(s: Summary, limit: int | None) -> list[Group]:
         f"Other ({len(rest):,})",
         sum(priced, Decimal(0)) if priced else None,
         sum(g.records for g in rest),
+        sum(g.unpriced_records for g in rest),
     )
     return shown + [other]
 
@@ -528,36 +577,50 @@ _HEADERS = {
 }
 
 
-def _table(s: Summary, limit: int | None) -> list[str]:
-    rows_in = _fold(s, limit)
+@exact
+def table_cells(
+    s: Summary, limit: int | None
+) -> tuple[list[Group], list[list[str]], list[str]]:
+    """A by-table: its groups, their cells and the cells of the total row.
+
+    Cells are name, spend, share and records. The groups after the first
+    limit are one group, Other (N).
+    """
+    groups = _fold(s, limit)
     known = [g.spend for g in s.groups if g.spend is not None]
     base = sum(known, Decimal(0)) if known else None
-    total_records = sum(g.records for g in s.groups)
-    spends = [g.spend for g in rows_in]
+    spends = [g.spend for g in groups]
     rows = [
         [g.key, amount, share, fmt.format_count(g.records)]
         for g, amount, share in zip(
-            rows_in, fmt.amount_column(spends, base), fmt.share_column(spends, base)
+            groups, fmt.amount_column(spends, base), fmt.share_column(spends, base)
         )
     ]
-    rows.append([
-        "Total", fmt.format_number(base),
-        "100.0%" if base else fmt.NA, fmt.format_count(total_records),
-    ])
+    total = [
+        "Total", fmt.format_number(base), "100.0%" if base else fmt.NA,
+        fmt.format_count(sum(g.records for g in s.groups)),
+    ]
+    return groups, rows, total
+
+
+def no_task_line(n: int) -> str:
+    if n == 1:
+        return "1 record has no task id and is not listed."
+    return f"{n:,} records have no task id and are not listed."
+
+
+def _table(s: Summary, limit: int | None) -> list[str]:
+    _, rows, total = table_cells(s, limit)
     title = f"Spend by {s.by} ({fmt.one_line(s.currency)})"
     body = fmt.render_table(
-        [_HEADERS[s.by], "Spend", "Share", "Records"], rows, decimal_cols=(1,)
+        [_HEADERS[s.by], "Spend", "Share", "Records"], rows + [total],
+        decimal_cols=(1,),
     )
     lines = ["", title] + body
     if s.by == "day" and _has_gap_days(s):
         lines.append("Days with no records are not listed.")
     if s.by == "task" and s.no_task_records:
-        n = s.no_task_records
-        lines.append(
-            "1 record has no task id and is not listed."
-            if n == 1
-            else f"{n:,} records have no task id and are not listed."
-        )
+        lines.append(no_task_line(s.no_task_records))
     return lines
 
 
@@ -583,12 +646,10 @@ def footer_lines(prices_name: str, checked: date | None, synthetic: bool) -> lis
 def _no_records(s: Summary, ledger_name: str) -> list[str]:
     if s.ledger_records == 0:
         return [f"No records in {fmt.one_line(ledger_name)}. Totals are unknown, not zero."]
-    lo = s.since or s.ledger_first.astimezone(timezone.utc).date()
-    hi = s.until or s.ledger_last.astimezone(timezone.utc).date()
+    lo, hi = period(s)
     return [
         f"No records from {lo.isoformat()} to {hi.isoformat()}.",
-        f"The ledger holds {fmt.plural(s.ledger_records, 'record', 'records')} "
-        f"from {_utc_day(s.ledger_first)} to {_utc_day(s.ledger_last)}.",
+        f"The ledger holds {ledger_holds(s)}.",
     ]
 
 

@@ -536,6 +536,17 @@ def _plural(n: int, one: str, many: str) -> str:
     return f"{n:,} {one if n == 1 else many}"
 
 
+def unknown_parts(unknown: list, form: Callable[[str], str] = str) -> list[str]:
+    """The first three unknown fields with their records, and how many more."""
+    parts = [
+        f"{form(u['field'])}, {_plural(u['records'], 'record', 'records')}"
+        for u in unknown[:3]
+    ]
+    if len(unknown) > 3:
+        parts.append(f"and {len(unknown) - 3:,} more")
+    return parts
+
+
 def summary_lines(summary: Mapping | str | Path) -> list[str]:
     """The stdout lines of the ingest summary.
 
@@ -592,11 +603,6 @@ def summary_lines(summary: Mapping | str | Path) -> list[str]:
         lines.append(f"unpriced_models: {len(unpriced):,} ({parts})")
     unknown = summary.get("unknown_fields")
     if unknown:
-        parts = [
-            f"{u['field']}, {_plural(u['records'], 'record', 'records')}"
-            for u in unknown[:3]
-        ]
-        if len(unknown) > 3:
-            parts.append(f"and {len(unknown) - 3:,} more")
-        lines.append(f"unknown_fields: {len(unknown):,} ({'; '.join(parts)})")
+        parts = "; ".join(unknown_parts(unknown))
+        lines.append(f"unknown_fields: {len(unknown):,} ({parts})")
     return [one_line(line) for line in lines]

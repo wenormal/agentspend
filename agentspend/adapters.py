@@ -13,6 +13,10 @@ Formats:
   not say which agent, project or task made the call, so those come from an
   optional ``metadata`` object on the line, then from the context mapping,
   then fall back to ``unknown``.
+- ``claude``: a response body of the Messages API, one JSON object per line,
+  with a ``ts`` added by the caller because the body carries no time.
+  ``usage.input_tokens`` is already uncached input only. Agent, project and
+  task come from ``metadata`` as for ``openai``.
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ from typing import Any, Callable, Mapping
 from agentspend.types import Record
 
 OPENAI_MAKER = "openai"
+CLAUDE_MAKER = "claude"
 
 _TOKEN_FIELDS = (
     "input_tokens",
@@ -155,9 +160,102 @@ def parse_openai(obj: Any, context: Mapping[str, str] | None = None) -> Record:
     )
 
 
+def _count(data: dict, key: str, name: str) -> int | None:
+    """A token count, or None when the field is missing or null."""
+    if data.get(key) is None:
+        return None
+    value = _int_field(data[key], name)
+    if value < 0:
+        raise BadRecord("negative token count")
+    return value
+
+
+def _not_list_price(usage: dict) -> list[str]:
+    """What the usage block says about a price other than the list price."""
+    what = [
+        str(usage[key]) for key in ("service_tier", "speed")
+        if usage.get(key) not in (None, "standard")
+    ]
+    if usage.get("inference_geo") == "us":
+        what.append("us")
+    return what
+
+
+def parse_claude(obj: Any, context: Mapping[str, str] | None = None) -> Record:
+    """A response body of the Messages API, with a ts added by the caller."""
+    obj = _require_object(obj)
+    context = context or {}
+
+    if obj.get("type") not in (None, "message"):
+        raise BadRecord("not a message response")
+    if obj.get("ts") is None:
+        raise BadRecord("missing field: ts")
+    ts = parse_ts(obj["ts"])
+    model = obj.get("model")
+    if not isinstance(model, str) or not model:
+        raise BadRecord("missing field: model")
+    usage = obj.get("usage")
+    if not isinstance(usage, dict):
+        raise BadRecord("missing field: usage")
+    for key in ("input_tokens", "output_tokens"):
+        if usage.get(key) is None:
+            raise BadRecord(f"missing field: usage.{key}")
+
+    cache_write = _count(
+        usage, "cache_creation_input_tokens", "usage.cache_creation_input_tokens"
+    )
+    split = usage.get("cache_creation")
+    if split is None:
+        split = {}
+    elif not isinstance(split, dict):
+        raise BadRecord("bad value: usage.cache_creation must be an object")
+    five_minute, one_hour = (
+        _count(split, key, f"usage.cache_creation.{key}")
+        for key in ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
+    )
+    parts = (five_minute or 0) + (one_hour or 0)
+    both = five_minute is not None and one_hour is not None
+    if cache_write is None:
+        # Writes in the parts with no total would otherwise cost nothing.
+        wrong = parts > 0
+        one_hour = None
+    else:
+        wrong = parts > cache_write or (both and parts != cache_write)
+    if wrong:
+        raise BadRecord("bad value: usage.cache_creation does not add up")
+
+    what = _not_list_price(usage)
+    if what:
+        # The price table holds list prices only, so this name stays unpriced.
+        model = f"{model} ({', '.join(what)})"
+
+    call_id = obj.get("id")
+    if not isinstance(call_id, str) or not call_id:
+        call_id = None
+    return Record(
+        call_id=call_id,
+        ts=ts,
+        agent=_meta(obj, context, "agent") or "unknown",
+        project=_meta(obj, context, "project") or "unknown",
+        task_id=_meta(obj, context, "task_id") or "unknown",
+        session_id=_meta(obj, context, "session_id"),
+        maker=CLAUDE_MAKER,
+        model=model,
+        input_tokens=_count(usage, "input_tokens", "usage.input_tokens"),
+        output_tokens=_count(usage, "output_tokens", "usage.output_tokens"),
+        cache_read_tokens=_count(
+            usage, "cache_read_input_tokens", "usage.cache_read_input_tokens"
+        ),
+        cache_write_tokens=cache_write,
+        cache_write_1h_tokens=one_hour,
+        reported_cost=None,
+    )
+
+
 Adapter = Callable[[Any, Mapping[str, str] | None], Record]
 
 ADAPTERS: dict[str, Adapter] = {
     "jsonl": parse_jsonl,
     "openai": parse_openai,
+    "claude": parse_claude,
 }

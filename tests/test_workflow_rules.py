@@ -91,7 +91,7 @@ def test_each_rule_fires_on_its_fixture(name, needle):
 def test_shipped_matrix_and_pins():
     doc = yaml.safe_load(SHIPPED.read_text(encoding="utf-8"))
     matrix = doc["jobs"]["test"]["strategy"]["matrix"]
-    assert matrix["os"] == ["ubuntu-latest", "macos-latest"]
+    assert matrix["os"] == ["ubuntu-latest", "macos-15-intel"]
     assert matrix["python-version"] == ["3.10", "3.12"]
     refs = {ref.split("@")[0]: ref.split("@")[1] for _, ref in _uses(doc)}
     assert refs == {

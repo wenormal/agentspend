@@ -3,7 +3,7 @@
 All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.3.0] - 2026-12-24
+## [0.3.0] - 2026-12-22
 
 ### Added
 
@@ -23,6 +23,7 @@ All notable changes are listed here. The format follows
 - With only `--since` or only `--until`, a period with no records reads
   `from DATE on` or `up to DATE`.
 - Reading a records file is faster.
+- The tests on macOS run on Intel machines.
 
 ## [0.2.0] - 2026-12-22
 

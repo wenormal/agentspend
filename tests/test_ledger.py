@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 import threading
@@ -20,6 +21,7 @@ PRICES = PriceTable.from_dict({"currency": "USD", "models": [{
     "cache_write_per_m": "1", "source_url": "https://example.com/prices",
     "checked": "2026-12-01",
 }]})
+DEFAULT_WAIT = filelock.WAIT
 CAPS = Budgets("USD", {("agent", "planner"): Decimal("50.00")})
 
 
@@ -95,9 +97,11 @@ def test_no_budgets_or_another_currency_raises(tmp_path):
 APPEND = """
 import sys, time
 from pathlib import Path
+from agentspend import filelock
 from agentspend.ledger import Ledger
 from agentspend.types import Record
 
+filelock.WAIT = 60  # this is about the lock, not about giving up on it
 path, go, agent = sys.argv[1:]
 book = Ledger(path)
 while not Path(go).exists():
@@ -125,6 +129,9 @@ def test_two_processes_leave_400_whole_lines(tmp_path):
     assert path.read_bytes().count(b"\n") == 400
 
 
+needs_lock = pytest.mark.skipif(filelock.fcntl is None, reason="needs the file lock")
+
+
 def while_half_a_line_is_written(path, action):
     """Run action in a thread while another writer is in the middle of a line.
 
@@ -132,8 +139,7 @@ def while_half_a_line_is_written(path, action):
     """
     line = (rec().to_json_line() + "\n").encode()
     got = []
-    with open(path, "ab", buffering=0) as other:
-        filelock.hold_alone(other.fileno())
+    with open(path, "ab", buffering=0) as other, filelock.held(other.fileno(), alone=True):
         other.write(line[:100])
         thread = threading.Thread(target=lambda: got.append(action()), daemon=True)
         thread.start()
@@ -144,21 +150,81 @@ def while_half_a_line_is_written(path, action):
     return waited, got[0] if got else None
 
 
-@pytest.mark.skipif(filelock.fcntl is None, reason="needs the file lock")
-def test_a_record_waits_for_the_line_another_writer_is_in(tmp_path):
+@needs_lock
+def test_a_record_waits_for_the_line_another_writer_is_in(tmp_path, monkeypatch):
+    monkeypatch.setattr(filelock, "WAIT", 30)
     book = ledger(tmp_path / "records.jsonl")
     book.record(rec())
     assert while_half_a_line_is_written(book.path, lambda: book.record(rec())) == (True, None)
     assert book.path.read_text() == (rec().to_json_line() + "\n") * 3
 
 
-@pytest.mark.skipif(filelock.fcntl is None, reason="needs the file lock")
-def test_a_check_waits_for_the_line_another_writer_is_in(tmp_path):
+@needs_lock
+def test_a_check_waits_for_the_line_another_writer_is_in(tmp_path, monkeypatch):
+    monkeypatch.setattr(filelock, "WAIT", 30)
     book = ledger(tmp_path / "records.jsonl")
     book.record(rec())
     waited, answer = while_half_a_line_is_written(
         book.path, lambda: book.check_budget(agent="planner", month="2026-12"))
     assert waited and answer == (True, "spent 2.00 of 50.00 USD, left 48.00")
+
+
+@needs_lock
+def test_a_record_also_waits_for_a_reader(tmp_path, monkeypatch):
+    # Were the writer's lock the same as a reader's, two writers would share it.
+    monkeypatch.setattr(filelock, "WAIT", 30)
+    book = ledger(tmp_path / "records.jsonl")
+    book.record(rec())
+    writer = threading.Thread(target=book.record, args=(rec(),), daemon=True)
+    with open(book.path, "rb") as reader, filelock.held(reader.fileno(), alone=False):
+        writer.start()
+        writer.join(0.3)
+        assert writer.is_alive() and list(read_records(book.path)) == [rec()]
+    writer.join(30)
+    assert list(read_records(book.path)) == [rec(), rec()]
+
+
+@needs_lock
+def test_a_ledger_that_somebody_else_holds_stops_nobody_for_long(tmp_path, monkeypatch):
+    monkeypatch.setattr(filelock, "WAIT", 0.05)
+    book = ledger(tmp_path / "records.jsonl")
+    book.record(rec())
+    with open(book.path, "rb") as other:
+        filelock.fcntl.flock(other, filelock.fcntl.LOCK_EX)
+        book.record(rec())
+        assert book.check_budget(agent="planner", month="2026-12") == (
+            True, "spent 2.00 of 50.00 USD, left 48.00")
+    assert filelock.WAIT < 1 and 0 < DEFAULT_WAIT <= 1
+
+
+@needs_lock
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.parametrize("alone", [True, False])
+def test_a_worker_started_in_between_does_not_keep_the_lock(tmp_path, monkeypatch, alone):
+    monkeypatch.setattr(filelock, "WAIT", 0)
+    path = tmp_path / "records.jsonl"
+    path.write_text("")
+    end, go = os.pipe()
+    with open(path, "rb") as ours, open(path, "rb") as other:
+        with filelock.held(ours.fileno(), alone):
+            child = os.fork()
+            if child == 0:
+                os.close(go)
+                os.read(end, 1)  # lives until the parent closes its side
+                os._exit(0)
+            assert not filelock._take(other.fileno(), filelock.fcntl.LOCK_EX)
+        free = filelock._take(other.fileno(), filelock.fcntl.LOCK_EX)
+    os.close(go)
+    os.waitpid(child, 0)
+    os.close(end)
+    assert free
+
+
+def test_a_disk_that_says_every_size_is_0_hides_no_record(tmp_path, monkeypatch):
+    book = ledger(tmp_path / "records.jsonl")
+    book.record(rec())
+    monkeypatch.setattr("agentspend.ingest.end_of_file", lambda fd: 0)
+    assert list(read_records(book.path)) == [rec()]
 
 
 def test_a_file_that_grows_is_read_up_to_where_it_ended(tmp_path):
@@ -180,7 +246,7 @@ def test_a_file_that_grows_is_read_up_to_where_it_ended(tmp_path):
 @pytest.mark.parametrize("missing", ["module", "on this disk"])
 def test_without_a_file_lock_everything_still_works(tmp_path, monkeypatch, missing):
     class NoLock:
-        LOCK_EX = LOCK_SH = LOCK_UN = 0
+        LOCK_EX = LOCK_SH = LOCK_UN = LOCK_NB = 0
 
         @staticmethod
         def flock(fd, kind):

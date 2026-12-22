@@ -75,14 +75,17 @@ and writes the counts to the summary file.
 ## Several programs, one ledger
 
 On Linux and macOS several programs on one machine can add records to the same
-ledger with `Ledger.record`, and check a budget while others write. Each record
-lands whole on its own line. A check reads the records that were there when it
-began.
+ledger with `Ledger.record`, if all of them have agentspend 0.3.0 or later, and
+check a budget while others write. Each record lands whole on its own line. A
+check reads the records that were there when it began.
 
-This rests on the file lock of the operating system. Windows and some network
-disks have none for this use. There a blank line can be left between two
-records, which readers skip, and a check made during a write can stop with an
-error. So can a check while a program that does not use `Ledger.record` writes.
+This rests on the file lock of the operating system (`flock`), held for a
+moment only. When another program holds the ledger for longer than a second,
+for example a script of yours, agentspend goes on without the lock. It does the
+same on Windows and on some network disks, which have no such lock. Then a
+blank line can be left between two records, which readers skip, and a check
+made during a write can stop with an error. So can a check while a program that
+does not use `Ledger.record` writes.
 
 ## Price file
 

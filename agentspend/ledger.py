@@ -14,7 +14,7 @@ from typing import Iterator
 
 from agentspend import budget, report
 from agentspend.adapters import parse_jsonl
-from agentspend.filelock import hold_alone
+from agentspend.filelock import held
 from agentspend.ingest import in_groups, read_records
 from agentspend.price import PriceTable, default_prices_path, load_prices
 from agentspend.types import LedgerError, Record, RejectedLine
@@ -56,12 +56,12 @@ class Ledger:
         try:
             fd = os.open(self.path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
             try:
-                hold_alone(fd)
-                if os.fstat(fd).st_size:
-                    os.lseek(fd, -1, os.SEEK_END)
-                    if os.read(fd, 1) != b"\n":
-                        data = b"\n" + data
-                written = os.write(fd, data)
+                with held(fd, alone=True):
+                    if os.fstat(fd).st_size:
+                        os.lseek(fd, -1, os.SEEK_END)
+                        if os.read(fd, 1) != b"\n":
+                            data = b"\n" + data
+                    written = os.write(fd, data)
             finally:
                 os.close(fd)
         except OSError as exc:

@@ -1,0 +1,281 @@
+"""Monthly spend caps: may an agent or a project spend a little more.
+
+The answer is yes, no, or cannot decide. It is never yes while the spend
+against a cap is unknown. Caps are per UTC calendar month. See
+docs/budgets.md.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any, Iterable, Mapping
+
+from agentspend.price import PriceTable
+from agentspend.types import PriceError, Record
+
+_KINDS = ("agent", "project")
+_CAP = re.compile(r"[0-9]+(\.[0-9]+)?")
+_MONTH = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
+_CENT = Decimal("0.01")
+_FINE = Decimal("0.0001")
+
+
+class BudgetFileError(ValueError):
+    """A budgets file is not usable."""
+
+    def __init__(self, path: str, reason: str) -> None:
+        super().__init__(f"{path}: {reason}")
+        self.path = path
+        self.reason = reason
+
+
+class CurrencyError(ValueError):
+    """The budgets and the prices are in different currencies."""
+
+
+@dataclass(frozen=True)
+class Budgets:
+    """caps maps ("agent" or "project", name) to a monthly cap."""
+
+    currency: str
+    caps: Mapping[tuple[str, str], Decimal]
+
+
+@dataclass(frozen=True)
+class Unpriced:
+    count: int = 0
+    models: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """allowed is True, False, or None when it cannot be decided.
+
+    cap and spent are None when no cap is set: the records are not read then.
+    spent is the priced spend only. reason is one line of plain words.
+    """
+
+    allowed: bool | None
+    name: str
+    month: str
+    spent: Decimal | None
+    cap: Decimal | None
+    estimate: Decimal
+    unpriced: Unpriced
+    reason: str
+
+
+def one_line(text: str) -> str:
+    """text with every control or line break character made a space."""
+    return "".join(c if c.isprintable() else " " for c in text)
+
+
+def _read_yaml(path: str) -> Any:
+    import yaml
+
+    class Loader(yaml.SafeLoader):
+        # A repeated key would silently replace a cap or the whole list.
+        def construct_mapping(self, node, deep=False):
+            seen = set()
+            for key, _ in node.value:
+                if isinstance(key, yaml.ScalarNode):
+                    if key.value in seen:
+                        raise BudgetFileError(
+                            path, f"key given twice: {one_line(key.value)}"
+                        )
+                    seen.add(key.value)
+            return super().construct_mapping(node, deep=deep)
+
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise BudgetFileError(path, f"cannot read file ({exc.strerror})") from None
+    except UnicodeDecodeError:
+        raise BudgetFileError(path, "not valid UTF-8") from None
+    try:
+        return yaml.load(text, Loader=Loader)
+    except BudgetFileError:
+        raise
+    except (yaml.YAMLError, ValueError, RecursionError):
+        raise BudgetFileError(path, "not valid YAML") from None
+
+
+def _known_keys(path: str, data: dict, allowed: tuple[str, ...], where: str) -> None:
+    for key in data:
+        if key not in allowed:
+            raise BudgetFileError(path, f"{where}unknown key: {one_line(str(key))}")
+
+
+def load_budgets(path: str | Path) -> Budgets:
+    """Read a budgets file. A missing or bad file raises BudgetFileError."""
+    path = str(path)
+    data = _read_yaml(path)
+    if not isinstance(data, dict):
+        raise BudgetFileError(path, "top level must hold currency and budgets")
+    _known_keys(path, data, ("currency", "budgets"), "")
+    currency = data.get("currency")
+    if not isinstance(currency, str) or not currency:
+        raise BudgetFileError(path, "currency is missing")
+    entries = data.get("budgets")
+    if not isinstance(entries, list):
+        raise BudgetFileError(path, "budgets must be a list")
+    caps: dict[tuple[str, str], Decimal] = {}
+    for number, entry in enumerate(entries, start=1):
+        where = f"entry {number}: "
+        if not isinstance(entry, dict):
+            raise BudgetFileError(path, where + "must be a mapping")
+        _known_keys(path, entry, (*_KINDS, "monthly_cap"), where)
+        kinds = [k for k in _KINDS if k in entry]
+        if len(kinds) != 1:
+            raise BudgetFileError(path, where + "name exactly one of agent or project")
+        kind = kinds[0]
+        name = entry[kind]
+        if not isinstance(name, str) or not name:
+            raise BudgetFileError(path, where + f"{kind} must be a name")
+        cap = entry.get("monthly_cap")
+        if not isinstance(cap, str) or not _CAP.fullmatch(cap) or Decimal(cap) <= 0:
+            raise BudgetFileError(
+                path,
+                where + 'monthly_cap must be a decimal string above zero such as "50.00"',
+            )
+        if (kind, name) in caps:
+            raise BudgetFileError(path, f"two caps for {kind} {one_line(name)}")
+        caps[(kind, name)] = Decimal(cap)
+    return Budgets(currency, caps)
+
+
+def parse_estimate(value: Any) -> Decimal:
+    """The estimated cost of the next call. Zero or more, never a float."""
+    if isinstance(value, (bool, float)):
+        raise ValueError("estimate must be a Decimal, a whole number or a string")
+    try:
+        estimate = Decimal(value)
+    except (InvalidOperation, TypeError):
+        raise ValueError("estimate must be zero or more") from None
+    if not estimate.is_finite() or estimate < 0:
+        raise ValueError("estimate must be zero or more")
+    return estimate if estimate else Decimal(0)
+
+
+def parse_month(value: str | None) -> str:
+    """value as YYYY-MM, or the current UTC month when it is None."""
+    if value is None:
+        return _month_of(datetime.now(timezone.utc))
+    if not _MONTH.fullmatch(value):
+        raise ValueError(f'bad month "{one_line(value)}". Use YYYY-MM.')
+    return value
+
+
+def _month_of(ts: datetime) -> str:
+    utc = ts.astimezone(timezone.utc)
+    return f"{utc.year:04d}-{utc.month:02d}"
+
+
+def _rounded(
+    spent: Decimal, cap: Decimal, estimate: Decimal, unit: Decimal
+) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+    """spent, cap, estimate and what is left, as printed.
+
+    Spend and the call are rounded up and the cap down, so rounding never
+    shows more room than there is. Left is worked out from the printed
+    figures, so they add up.
+    """
+    s = spent.quantize(unit, rounding=ROUND_CEILING)
+    c = cap.quantize(unit, rounding=ROUND_FLOOR)
+    e = estimate.quantize(unit, rounding=ROUND_CEILING)
+    return s, c, e, c - s - e
+
+
+def _needs_fine(*values: Decimal) -> bool:
+    return any(0 < v < _CENT for v in values)
+
+
+def _refusal(spent: Decimal, cap: Decimal, estimate: Decimal, currency: str) -> str:
+    """The line for a refusal. A zero estimate is not mentioned."""
+    unit = _FINE if _needs_fine(spent, cap, estimate) else _CENT
+    s, c, e, _ = _rounded(spent, cap, estimate, unit)
+    head = f"spent {s:,f} of {c:,f} {currency}"
+    if spent >= cap:
+        return f"{head}. The cap is reached."
+    call = f", this call {e:,f}" if estimate else ""
+    return f"{head}{call}. It would reach the cap."
+
+
+def _room(spent: Decimal, cap: Decimal, estimate: Decimal, currency: str) -> str:
+    """The line for a yes: what is spent and what is left."""
+    fine = _needs_fine(spent, cap, estimate, cap - spent - estimate)
+    s, c, e, left = _rounded(spent, cap, estimate, _FINE if fine else _CENT)
+    if not fine and left <= 0:
+        s, c, e, left = _rounded(spent, cap, estimate, _FINE)
+    head = f"spent {s:,f} of {c:,f} {currency}"
+    if estimate:
+        return f"{head}, this call {e:,f}, left after it {left:,f}"
+    return f"{head}, left {left:,f}"
+
+
+def check(
+    records: Iterable[Record],
+    prices: PriceTable,
+    budgets: Budgets,
+    *,
+    agent: str | None = None,
+    project: str | None = None,
+    estimate: Decimal = Decimal(0),
+    month: str | None = None,
+) -> Verdict:
+    """Decide whether one agent or one project may spend estimate more.
+
+    In order: no cap for the name is a yes; priced spend at or over the cap is
+    a no; any record of the name in the month with no price means it cannot be
+    decided; spend plus estimate at or over the cap is a no; else yes. records
+    is read once, one at a time.
+    """
+    if (agent is None) == (project is None):
+        raise ValueError("give exactly one of agent or project")
+    kind, name = ("agent", agent) if agent is not None else ("project", project)
+    if not name:
+        raise ValueError(f"{kind} must be a name")
+    estimate = parse_estimate(estimate)
+    month = parse_month(month)
+    if budgets.currency != prices.currency:
+        raise CurrencyError(
+            f"budgets are in {one_line(budgets.currency)} and prices in "
+            f"{one_line(prices.currency)}. Use one currency."
+        )
+    cap = budgets.caps.get((kind, name))
+    if cap is None:
+        return Verdict(True, name, month, None, None, estimate, Unpriced(),
+                       f"no cap is set for {one_line(name)}")
+
+    spent = Decimal(0)
+    count = 0
+    models: set[str] = set()
+    for rec in records:
+        if getattr(rec, kind) != name or _month_of(rec.ts) != month:
+            continue
+        try:
+            spent += prices.cost(rec)
+        except PriceError:
+            count += 1
+            models.add(rec.model)
+
+    unpriced = Unpriced(count, tuple(sorted(models)))
+    if spent >= cap:
+        allowed, reason = False, _refusal(spent, cap, estimate, prices.currency)
+    elif count:
+        what = "record" if count == 1 else "records"
+        have = "has" if count == 1 else "have"
+        allowed = None
+        reason = one_line(
+            f"{count:,} {what} of {name} in {month} {have} no price "
+            f"({', '.join(unpriced.models)}). Add a price row."
+        )
+    elif spent + estimate >= cap:
+        allowed, reason = False, _refusal(spent, cap, estimate, prices.currency)
+    else:
+        allowed, reason = True, _room(spent, cap, estimate, prices.currency)
+    return Verdict(allowed, name, month, spent, cap, estimate, unpriced, reason)

@@ -3,12 +3,15 @@
 Amounts: two decimals from 1, four under 1, thousands commas, the currency
 code after the figure. A known cost too small for four decimals is written
 ``<0.0001``, never ``0.00``. An unknown cost is ``n/a``.
+
+In a table all amounts have the decimals of the total, and the printed rows
+add up to the printed total and their shares to 100.0%.
 """
 
 from __future__ import annotations
 
 import textwrap
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from typing import Sequence
 
 WIDTH = 72
@@ -16,6 +19,8 @@ NA = "n/a"
 _TWO = Decimal("0.01")
 _FOUR = Decimal("0.0001")
 _ONE_DP = Decimal("0.1")
+# Remainders closer than this are a tie: a share is a division, so not exact.
+_TIE = Decimal("1E-18")
 
 
 def format_number(value: Decimal | None) -> str:
@@ -46,12 +51,64 @@ def plural(n: int, one: str, many: str) -> str:
     return f"{n:,} {one if n == 1 else many}"
 
 
-def format_percent(part: Decimal | None, whole: Decimal | None) -> str:
-    """part as a percent of whole with one decimal, or n/a."""
-    if part is None or not whole:
-        return NA
-    pct = (part * 100 / whole).quantize(_ONE_DP, rounding=ROUND_HALF_UP)
-    return f"{pct}%"
+def apportion(
+    values: Sequence[Decimal], unit: Decimal, total: Decimal
+) -> list[Decimal]:
+    """values as multiples of unit that add up to total, rounded half up.
+
+    Each value is rounded down to the unit. The units still missing go one
+    each to the values with the largest remainders, and on a tie to the
+    earlier one. A row may differ from its own rounding by one unit, because
+    the rows add up. Raises ValueError when values do not add up to total.
+    """
+    rounded = [v.quantize(unit, rounding=ROUND_FLOOR) for v in values]
+    target = total.quantize(unit, rounding=ROUND_HALF_UP)
+    missing = int((target - sum(rounded, Decimal(0))) / unit)
+    if not 0 <= missing <= len(rounded):
+        raise ValueError("the values do not add up to the total")
+    order = sorted(
+        range(len(rounded)),
+        key=lambda i: (-(values[i] - rounded[i]).quantize(_TIE), i),
+    )
+    for i in order[:missing]:
+        rounded[i] += unit
+    return rounded
+
+
+def _column(
+    values: Sequence[Decimal | None], unit: Decimal, total: Decimal
+) -> list[str]:
+    """Figures of one table column. None is n/a and takes no part in the sum."""
+    rounded = iter(apportion([v for v in values if v is not None], unit, total))
+    cells = []
+    for value in values:
+        if value is None:
+            cells.append(NA)
+            continue
+        shown = next(rounded)
+        cells.append(f"<{unit}" if shown == 0 and value > 0 else f"{shown:,}")
+    return cells
+
+
+def amount_column(
+    values: Sequence[Decimal | None], total: Decimal | None
+) -> list[str]:
+    """Row amounts: two decimals when the total prints with two, else four."""
+    if total is None:
+        return [NA] * len(values)
+    two = abs(total.quantize(_FOUR, rounding=ROUND_HALF_UP)) >= 1
+    return _column(values, _TWO if two else _FOUR, total)
+
+
+def share_column(
+    values: Sequence[Decimal | None], total: Decimal | None
+) -> list[str]:
+    """Each value as a percent of total with one decimal, adding to 100.0."""
+    if not total:
+        return [NA] * len(values)
+    shares = [None if v is None else v * 100 / total for v in values]
+    cells = _column(shares, _ONE_DP, Decimal(100))
+    return [c if c == NA else f"{c}%" for c in cells]
 
 
 def format_rate(value: Decimal) -> str:

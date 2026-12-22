@@ -310,10 +310,12 @@ def _table(s: Summary, limit: int | None) -> list[str]:
     known = [g.spend for g in s.groups if g.spend is not None]
     base = sum(known, Decimal(0)) if known else None
     total_records = sum(g.records for g in s.groups)
+    spends = [g.spend for g in rows_in]
     rows = [
-        [g.key, fmt.format_number(g.spend), fmt.format_percent(g.spend, base),
-         fmt.format_count(g.records)]
-        for g in rows_in
+        [g.key, amount, share, fmt.format_count(g.records)]
+        for g, amount, share in zip(
+            rows_in, fmt.amount_column(spends, base), fmt.share_column(spends, base)
+        )
     ]
     rows.append([
         "Total", fmt.format_number(base),

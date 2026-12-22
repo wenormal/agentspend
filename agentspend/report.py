@@ -222,7 +222,8 @@ def _cost_per_task_line(s: Summary) -> list[str]:
     if s.tasks_priced == s.tasks_total:
         note = f"(mean over {fmt.plural(s.tasks_priced, 'task', 'tasks')})"
     else:
-        note = f"(mean over {s.tasks_priced:,} fully priced tasks)"
+        priced = fmt.plural(s.tasks_priced, "fully priced task", "fully priced tasks")
+        note = f"(mean over {priced})"
     return _field("Cost per task:", amount, note)
 
 
@@ -264,8 +265,9 @@ def _checks(s: Summary, ingest: Mapping | None) -> list[str]:
         parts = [f"{name}, {fmt.plural(c, 'record', 'records')}" for name, c in s.unpriced.items()]
         head = f"  unpriced_models: {n:,}"
         if n == 1:
+            whose = "its" if sum(s.unpriced.values()) == 1 else "their"
             lines += fmt.wrap_field(
-                head, f"({parts[0]}; their cost is not in the total)", 4
+                head, f"({parts[0]}; {whose} cost is not in the total)", 4
             )
         else:
             lines.append(f"{head} (their cost is not in the total)")

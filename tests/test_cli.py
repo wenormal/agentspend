@@ -127,7 +127,7 @@ def test_ingest_then_report_end_to_end(capsys, tmp_path):
 
 def test_version_and_help(capsys):
     assert cli.main(["--version"]) == 0
-    assert capsys.readouterr().out == "agentspend 0.2.0\n"
+    assert capsys.readouterr().out == "agentspend 0.3.0\n"
     assert cli.main(["--help"]) == 0
     help_text = capsys.readouterr().out
     assert "ingest" in help_text and "report" in help_text and "demo" in help_text
@@ -139,7 +139,7 @@ def test_module_entry_point(tmp_path):
         cwd=ROOT, capture_output=True, text=True,
         env={"PYTHONPATH": str(ROOT), "PATH": ""},
     )
-    assert proc.returncode == 0 and proc.stdout == "agentspend 0.2.0\n"
+    assert proc.returncode == 0 and proc.stdout == "agentspend 0.3.0\n"
 
 
 def one_record(path):

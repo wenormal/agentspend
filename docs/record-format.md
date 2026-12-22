@@ -51,8 +51,9 @@ Money is `Decimal`, never float. In JSON it is a string.
 
 `agentspend/prices.yaml` is the default price table. Rates are per million
 tokens and written as strings so they stay exact. Each row is valid from its
-`effective_from` (ISO date-time, UTC) until a later row for the same model
-takes over. A model with no row at a record's time is reported as unpriced.
+`effective_from` (ISO date-time, UTC) until rows with a later date for the
+same model take over. A model with no row at a record's time is reported as
+unpriced.
 
 ```yaml
 currency: USD
@@ -64,6 +65,36 @@ models:
     output_per_m: "15.00"
     cache_read_per_m: "0.30"
     cache_write_per_m: "3.75"
+    cache_write_1h_per_m: "6.00"
+    source_url: https://example.com/pricing
+    checked: "2026-12-01"
+  - model: example-model
+    maker: example-maker
+    effective_from: "2026-01-01T00:00:00Z"
+    prompt_over: 100000
+    input_per_m: "6.00"
+    output_per_m: "22.50"
+    cache_read_per_m: "0.60"
+    cache_write_per_m: "7.50"
+    cache_write_1h_per_m: "12.00"
     source_url: https://example.com/pricing
     checked: "2026-12-01"
 ```
+
+Two keys are optional.
+
+- `cache_write_1h_per_m` is the price of a one-hour cache write.
+  `cache_write_per_m` then prices the other cache writes. A record with
+  one-hour tokens and a row without this key is reported as unpriced. A record
+  with cache writes and a null `cache_write_1h_tokens` is priced at
+  `cache_write_per_m`. When the two prices differ, the report counts such
+  records as `cache_writes_unsplit`.
+- `prompt_over` is a whole number. The row applies when input + cache read +
+  cache write tokens of one record are above it. A count that is null adds
+  nothing to this sum.
+
+The date is picked first: the latest `effective_from` on or before the record.
+Among the rows of that date, the one with the highest `prompt_over` that the
+prompt is above is used, else the row with no `prompt_over`. A date with a
+`prompt_over` row must also have a plain row. Two rows of one model, date and
+`prompt_over` are an error.

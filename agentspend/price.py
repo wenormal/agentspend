@@ -1,4 +1,9 @@
-"""Dated price table. A record is priced at the rate in force at its own time."""
+"""Dated price table. A record is priced at the rate in force at its own time.
+
+The date picks the rows first: the latest effective_from on or before the
+record. Among the rows of that date, a row with prompt_over applies when the
+prompt (input + cache read + cache write) is above it.
+"""
 
 from __future__ import annotations
 
@@ -29,6 +34,8 @@ class PriceRow:
     cache_write_per_m: Decimal
     source_url: str
     checked: date
+    cache_write_1h_per_m: Decimal | None = None
+    prompt_over: int | None = None
 
 
 def _rate(value: Any, name: str) -> Decimal:
@@ -67,12 +74,30 @@ def _text(value: Any, name: str) -> str:
     return value
 
 
+def _prompt_over(value: Any) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"prompt_over must be a whole number: {value!r}")
+    return value
+
+
+def _prompt(record: Record) -> int:
+    """Prompt length: input, cache read and cache write tokens together."""
+    return (
+        record.input_tokens
+        + (record.cache_read_tokens or 0)
+        + (record.cache_write_tokens or 0)
+    )
+
+
 def _row(raw: Any) -> PriceRow:
     if not isinstance(raw, dict):
         raise ValueError("each row must be a mapping")
     for key in ("model", "maker", "effective_from", "source_url", "checked", *_RATE_FIELDS):
         if key not in raw or raw[key] is None:
             raise ValueError(f"missing field: {key}")
+    one_hour = raw.get("cache_write_1h_per_m")
     return PriceRow(
         model=_text(raw["model"], "model"),
         maker=_text(raw["maker"], "maker"),
@@ -83,6 +108,10 @@ def _row(raw: Any) -> PriceRow:
         cache_write_per_m=_rate(raw["cache_write_per_m"], "cache_write_per_m"),
         source_url=_text(raw["source_url"], "source_url"),
         checked=_checked(raw["checked"]),
+        cache_write_1h_per_m=(
+            None if one_hour is None else _rate(one_hour, "cache_write_1h_per_m")
+        ),
+        prompt_over=_prompt_over(raw.get("prompt_over")),
     )
 
 
@@ -123,13 +152,23 @@ class PriceTable:
                 raise ValueError(f"models row {i}: {exc}") from None
         seen = set()
         for row in rows:
-            key = (row.model, row.effective_from)
+            key = (row.model, row.effective_from, row.prompt_over)
             if key in seen:
+                tier = (
+                    "no prompt_over" if row.prompt_over is None
+                    else f"prompt_over {row.prompt_over}"
+                )
                 raise ValueError(
                     f"two rows for {row.model} with effective_from "
-                    f"{row.effective_from.isoformat()}"
+                    f"{row.effective_from.isoformat()} and {tier}"
                 )
             seen.add(key)
+        for row in rows:
+            if (row.model, row.effective_from, None) not in seen:
+                raise ValueError(
+                    f"{row.model} has a prompt_over row but no plain row with "
+                    f"effective_from {row.effective_from.isoformat()}"
+                )
         return cls(currency, rows)
 
     @property
@@ -137,23 +176,38 @@ class PriceTable:
         """Latest checked date over all rows, or None for an empty table."""
         return max((r.checked for r in self.rows), default=None)
 
-    def row_for(self, model: str, ts: datetime) -> PriceRow | None:
-        """The row in force at ts: latest effective_from on or before ts."""
+    def row_for(self, model: str, ts: datetime, prompt: int = 0) -> PriceRow | None:
+        """The row for a prompt of this length at ts, or None.
+
+        The date is picked first: the latest effective_from on or before ts.
+        Among that date's rows, the highest prompt_over below prompt wins,
+        else the plain row.
+        """
         ts = _parse_ts(ts)
-        found = None
-        for row in self._by_model.get(model, ()):
-            if row.effective_from <= ts:
-                found = row
-            else:
-                break
-        return found
+        rows = [r for r in self._by_model.get(model, ()) if r.effective_from <= ts]
+        if not rows:
+            return None
+        newest = max(r.effective_from for r in rows)
+        fits = [
+            r for r in rows
+            if r.effective_from == newest
+            and (r.prompt_over is None or prompt > r.prompt_over)
+        ]
+        return max(
+            fits,
+            key=lambda r: -1 if r.prompt_over is None else r.prompt_over,
+            default=None,
+        )
 
     def cost(self, record: Record) -> Decimal:
-        """Cost of one record. Raises PriceError when no row applies.
+        """Cost of one record. Raises PriceError when it cannot be priced.
 
-        A cache field that is None was not reported and costs nothing.
+        That is when no row applies, or when the record has one-hour cache
+        writes and the row has no one-hour price. A cache field that is None
+        was not reported and costs nothing. When the split of the cache writes
+        is None, all of them are priced at cache_write_per_m.
         """
-        row = self.row_for(record.model, record.ts)
+        row = self.row_for(record.model, record.ts, _prompt(record))
         if row is None:
             raise PriceError(record.model, record.ts)
         total = record.input_tokens * row.input_per_m
@@ -161,8 +215,26 @@ class PriceTable:
         if record.cache_read_tokens is not None:
             total += record.cache_read_tokens * row.cache_read_per_m
         if record.cache_write_tokens is not None:
-            total += record.cache_write_tokens * row.cache_write_per_m
+            one_hour = record.cache_write_1h_tokens or 0
+            total += (record.cache_write_tokens - one_hour) * row.cache_write_per_m
+            if one_hour:
+                if row.cache_write_1h_per_m is None:
+                    raise PriceError(record.model, record.ts)
+                total += one_hour * row.cache_write_1h_per_m
         return total / _MILLION
+
+    def unsplit(self, record: Record) -> bool:
+        """True when the missing cache write split could change the cost.
+
+        The record has cache writes, does not say how many were one-hour
+        writes, and its row has a one-hour price that differs.
+        """
+        if not record.cache_write_tokens or record.cache_write_1h_tokens is not None:
+            return False
+        row = self.row_for(record.model, record.ts, _prompt(record))
+        if row is None or row.cache_write_1h_per_m is None:
+            return False
+        return row.cache_write_1h_per_m != row.cache_write_per_m
 
 
 def default_prices_path() -> Path:

@@ -2,7 +2,8 @@
 
 Results go to stdout. Errors and warnings go to stderr, each line starting
 ``agentspend:``. Exit codes: 0 ok, 1 a check failed or an internal error,
-2 usage or configuration error.
+2 usage or configuration error. A stop signal ends a command with 128 plus its
+number.
 
 ``ingest`` exits 2 for every error, also when it keeps no record.
 
@@ -27,6 +28,7 @@ from typing import Sequence
 from agentspend import __version__, budget, fmt, report
 from agentspend.adapters import ADAPTERS
 from agentspend.fmt import one_line
+from agentspend.money import exact
 from agentspend.ingest import (
     IngestError, ingest, read_records, read_summary, summary_lines,
 )
@@ -128,21 +130,42 @@ def _parse_date(text: str | None) -> date | None:
         raise CliError(f'bad date "{text}". Use YYYY-MM-DD.') from None
 
 
+class _Stopped(BaseException):
+    """A stop signal. Not an Exception, so no handler of errors takes it."""
+
+    def __init__(self, signum: int) -> None:
+        super().__init__(signum)
+        self.signum = signum
+
+
 @contextlib.contextmanager
 def _stop_cleanly():
-    """Make SIGTERM an exception, so ingest can take its temporary files away."""
+    """Make stop signals an exception, so ingest can put its files in order.
+
+    A signal that the caller set to be ignored, as nohup does, stays ignored.
+    After the first one the rest are ignored until the clean-up is over.
+    """
     if threading.current_thread() is not threading.main_thread():
         yield
         return
+    names = ("SIGINT", "SIGTERM", "SIGHUP")
+    caught = [
+        getattr(signal, name) for name in names
+        if hasattr(signal, name)
+        and signal.getsignal(getattr(signal, name)) != signal.SIG_IGN
+    ]
 
     def stop(signum, frame):
-        raise SystemExit(128 + signum)
+        for each in caught:
+            signal.signal(each, signal.SIG_IGN)
+        raise _Stopped(signum)
 
-    old = signal.signal(signal.SIGTERM, stop)
+    old = {each: signal.signal(each, stop) for each in caught}
     try:
         yield
     finally:
-        signal.signal(signal.SIGTERM, signal.SIG_DFL if old is None else old)
+        for each, handler in old.items():
+            signal.signal(each, signal.SIG_DFL if handler is None else handler)
 
 
 def _clean_command(records_path: Path) -> str:
@@ -163,14 +186,13 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
         raise CliError(f"input not found: {args.input}")
     table, _ = _load_prices(args.prices)
     try:
-        with _stop_cleanly():
-            ingest(args.input, args.format, args.out, prices=table)
+        ingest(args.input, args.format, args.out, prices=table)
     except IngestError as exc:
         raise CliError(one_line(str(exc))) from None
     except LedgerError as exc:
         raise CliError(f"cannot read input: {exc}. Check the file.", EXIT_USAGE)
     except OSError as exc:
-        raise CliError(f"cannot write {args.out}: {exc.strerror or exc}")
+        raise CliError(f"cannot write {exc.filename or args.out}: {exc.strerror or exc}")
     print("\n".join(summary_lines(args.out)))
     return EXIT_OK
 
@@ -258,7 +280,7 @@ def _cmd_demo(args: argparse.Namespace) -> int:
         table, name = _load_prices(str(out / _DEFAULT_PRICES_NAME))
         result = ingest(raw, "jsonl", records_path, prices=table)
     except OSError as exc:
-        raise CliError(f"cannot write {out}: {exc.strerror or exc}")
+        raise CliError(f"cannot write {exc.filename or out}: {exc.strerror or exc}")
     finally:
         raw.unlink(missing_ok=True)
     _print_report(records_path, "agent", None, None, None, table, name)
@@ -285,6 +307,11 @@ def _check_notes(records_path: Path, answer: budget.Verdict) -> list[str]:
             f'"{one_line(answer.name)}"'
         )
     summary = read_summary(records_path)
+    if summary is not None and not report.readable(summary):
+        notes.append(
+            "the ingest summary cannot be read: rejected lines and dropped "
+            "duplicates are unknown"
+        )
     n = report.rejected_lines(summary)
     if n:
         name = summary.get("reject_path") or f"{records_path.stem}.rejects.jsonl"
@@ -296,6 +323,14 @@ def _check_notes(records_path: Path, answer: budget.Verdict) -> list[str]:
     return notes
 
 
+@exact
+def _percent_used(spent: Decimal, cap: Decimal) -> Decimal | None:
+    """The percent of the cap that is used, from the warning mark on."""
+    if spent < cap * _WARN_FROM:
+        return None
+    return (spent * 100 / cap).quantize(Decimal("0.1"), rounding=ROUND_DOWN)
+
+
 def _cmd_budget(args: argparse.Namespace) -> int:
     for flag in ("agent", "project"):
         if getattr(args, flag) == "":
@@ -305,8 +340,9 @@ def _cmd_budget(args: argparse.Namespace) -> int:
             raise CliError(budget.blank_name(f"--{flag}", value))
     try:
         estimate = budget.parse_estimate(args.estimate)
-    except ValueError:
-        raise CliError("--estimate must be zero or more") from None
+    except ValueError as exc:
+        advice = "" if "zero or more" in str(exc) else ". Give a smaller amount."
+        raise CliError(f"--{exc}{advice}") from None
     try:
         month = budget.parse_month(args.month)
     except ValueError as exc:
@@ -341,16 +377,25 @@ def _cmd_budget(args: argparse.Namespace) -> int:
     if answer.cap is not None:
         # The same figure as the line above: a refusal shows the lower one.
         spent = answer.spent_high if answer.allowed else answer.spent
-        if spent >= answer.cap * _WARN_FROM:
-            used = (spent * 100 / answer.cap).quantize(
-                Decimal("0.1"), rounding=ROUND_DOWN
-            )
+        used = _percent_used(spent, answer.cap)
+        if used is not None:
             _warn([f"{name} has used {used}% of its cap for {answer.month}"])
     _warn(notes)
     return EXIT_OK if answer.allowed else EXIT_REFUSED
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    try:
+        with _stop_cleanly():
+            return _run(argv)
+    except _Stopped as exc:
+        # After a hangup the terminal may be gone.
+        with contextlib.suppress(OSError):
+            print("agentspend: stopped", file=sys.stderr)
+        return 128 + exc.signum
+
+
+def _run(argv: Sequence[str] | None) -> int:
     args = None
     try:
         args = _build_parser().parse_args(argv)

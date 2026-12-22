@@ -14,6 +14,8 @@ import textwrap
 from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from typing import Sequence
 
+from agentspend.money import exact
+
 WIDTH = 72
 NA = "n/a"
 _TWO = Decimal("0.01")
@@ -28,6 +30,7 @@ def one_line(text: str) -> str:
     return "".join(c if c.isprintable() else " " for c in text)
 
 
+@exact
 def format_number(value: Decimal | None) -> str:
     """The figure of an amount with no currency code."""
     if value is None:
@@ -56,6 +59,7 @@ def plural(n: int, one: str, many: str) -> str:
     return f"{n:,} {one if n == 1 else many}"
 
 
+@exact
 def apportion(
     values: Sequence[Decimal], unit: Decimal, total: Decimal
 ) -> list[Decimal]:
@@ -95,6 +99,7 @@ def _column(
     return cells
 
 
+@exact
 def amount_column(
     values: Sequence[Decimal | None], total: Decimal | None
 ) -> list[str]:
@@ -105,6 +110,7 @@ def amount_column(
     return _column(values, _TWO if two else _FOUR, total)
 
 
+@exact
 def share_column(
     values: Sequence[Decimal | None], total: Decimal | None
 ) -> list[str]:
@@ -116,6 +122,7 @@ def share_column(
     return [c if c == NA else f"{c}%" for c in cells]
 
 
+@exact
 def format_rate(value: Decimal) -> str:
     """A ratio from 0 to 1 as a percent with one decimal."""
     return f"{(value * 100).quantize(_ONE_DP, rounding=ROUND_HALF_UP)}%"

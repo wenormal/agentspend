@@ -1,6 +1,8 @@
 import json
 import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -334,18 +336,34 @@ def test_output_inside_the_input_folder_is_refused(tmp_path):
     assert names(folder) == ["a.jsonl", "link.jsonl"]
 
 
-def test_no_record_kept_leaves_the_records_file_and_summary(tmp_path):
-    out = tmp_path / "records.jsonl"
+def snapshot(folder):
+    return {p.name: p.read_bytes() for p in folder.iterdir()}
+
+
+def test_no_record_kept_changes_nothing_beside_a_records_file(tmp_path):
+    folder = tmp_path / "out"
+    out = folder / "records.jsonl"
     ingest(GENERIC, "jsonl", out)
-    records, summary = out.read_bytes(), summary_path(out).read_bytes()
-    src = write_lines(tmp_path / "bad.jsonl", ["nope", "nope"])
+    before = snapshot(folder)
+    src = write_lines(tmp_path / "bad.jsonl", ["nope"] * 5)
     with pytest.raises(IngestError) as exc:
         ingest(src, "jsonl", out)
     text = str(exc.value)
-    assert "2 lines read, 2 rejected (see " in text
-    assert "records.rejects.jsonl)" in text and text.endswith("was left as it was.")
-    assert (out.read_bytes(), summary_path(out).read_bytes()) == (records, summary)
-    assert [r["source"] for r in rejects(out)] == ["bad.jsonl", "bad.jsonl"]
+    assert "5 lines read, 5 rejected. First rejected: line 1: not valid JSON" in text
+    assert "line 3: " in text and "line 4: " not in text
+    assert text.endswith("Give another -o to get the full list.")
+    assert snapshot(folder) == before
+    with pytest.raises(IngestError, match="was left as it was"):
+        ingest(write_lines(tmp_path / "empty.jsonl", []), "jsonl", out)
+    assert snapshot(folder) == before
+
+
+def test_no_record_kept_and_no_records_file_writes_the_rejects(tmp_path):
+    out = tmp_path / "records.jsonl"
+    src = write_lines(tmp_path / "bad.jsonl", ["nope"])
+    with pytest.raises(IngestError, match="was not made"):
+        ingest(src, "jsonl", out)
+    assert [r["source"] for r in rejects(out)] == ["bad.jsonl"]
 
 
 def test_a_clean_run_takes_the_old_rejects_file_away(tmp_path):
@@ -382,3 +400,136 @@ def test_folder_input_skips_the_files_of_ingest(tmp_path):
         write_lines(folder / name, ["not a record"])
     result = ingest(folder, "jsonl", tmp_path / "records.jsonl")
     assert (result.records_written, result.rejected) == (1, 0)
+
+
+def old_run(tmp_path):
+    """A records file with rejects, a summary and a summary of the old name."""
+    folder = tmp_path / "out"
+    out = folder / "records.jsonl"
+    ingest(GENERIC, "jsonl", out)
+    (folder / "ingest-summary.json").write_text(
+        json.dumps({"out_path": str(out), "rejected": 9}))
+    return folder, out
+
+
+def fail_on(monkeypatch, name, error):
+    real = ingest_module._Staged.commit
+
+    def commit(self):
+        if self.dest.name == name:
+            raise error
+        real(self)
+
+    monkeypatch.setattr(ingest_module._Staged, "commit", commit)
+
+
+@pytest.mark.parametrize("bad, name", [
+    ([], "records.jsonl"),
+    (["nope"], "records.jsonl"),
+    (["nope"], "records.rejects.jsonl"),
+])
+def test_a_failure_before_the_records_file_puts_all_back(
+        tmp_path, monkeypatch, bad, name):
+    folder, out = old_run(tmp_path)
+    before = snapshot(folder)
+    src = write_lines(tmp_path / "in.jsonl", [good("a"), *bad])
+    fail_on(monkeypatch, name, OSError(28, "No space left on device"))
+    with pytest.raises(OSError) as exc:
+        ingest(src, "jsonl", out)
+    assert exc.value.strerror == "No space left on device. Nothing has changed."
+    assert Path(exc.value.filename).name == name
+    assert snapshot(folder) == before
+
+
+def test_a_stop_before_the_records_file_puts_all_back(tmp_path, monkeypatch):
+    folder, out = old_run(tmp_path)
+    before = snapshot(folder)
+    fail_on(monkeypatch, "records.jsonl", KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        ingest(write_lines(tmp_path / "in.jsonl", [good("a"), "no"]), "jsonl", out)
+    assert snapshot(folder) == before
+
+
+def test_after_the_records_file_no_old_summary_is_left(tmp_path, monkeypatch):
+    folder, out = old_run(tmp_path)
+    fail_on(monkeypatch, "records.ingest-summary.json",
+            OSError(28, "No space left on device"))
+    with pytest.raises(OSError) as exc:
+        ingest(write_lines(tmp_path / "in.jsonl", [good("new")]), "jsonl", out)
+    assert Path(exc.value.filename).name == "records.ingest-summary.json"
+    assert "records file was replaced and its counts are not known" in exc.value.strerror
+    assert names(folder) == ["records.jsonl"]
+    assert '"new"' in out.read_text()
+    assert read_summary(out) is None
+
+
+def test_side_files_of_another_records_file_are_not_taken(tmp_path):
+    src = write_lines(tmp_path / "in.jsonl", [good("a")])
+    ingest(src, "jsonl", tmp_path / "records.json")
+    before = snapshot(tmp_path)
+    with pytest.raises(IngestError, match=r"counts of .*records\.json,"):
+        ingest(tmp_path / "in.jsonl", "jsonl", tmp_path / "records.jsonl")
+    assert snapshot(tmp_path) == before
+    (tmp_path / "records.json").unlink()
+    assert ingest(src, "jsonl", tmp_path / "records.jsonl").records_written == 1
+
+
+@pytest.mark.parametrize("name", [
+    "ingest-summary.json", "x.ingest-summary.json", "x.rejects.jsonl",
+    "X.REJECTS.JSONL",
+])
+def test_the_names_of_side_files_are_refused_as_output(tmp_path, name):
+    src = write_lines(tmp_path / "in.jsonl", [good("a")])
+    with pytest.raises(IngestError, match="kept for the side files"):
+        ingest(src, "jsonl", tmp_path / name)
+    assert names(tmp_path) == ["in.jsonl"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs ulimit")
+def test_a_full_disk_leaves_no_temporary_file(tmp_path):
+    lines = [good(str(i)) for i in range(200)] + ["not json " * 20] * 200
+    src = write_lines(tmp_path / "in.jsonl", lines)
+    done = subprocess.run(
+        ["sh", "-c", 'ulimit -f 8; exec "$@"', "sh", sys.executable, "-m",
+         "agentspend", "ingest", str(src), "--format", "jsonl",
+         "-o", str(tmp_path / "out" / "records.jsonl")],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL,
+        cwd=Path(__file__).parent.parent,
+    )
+    assert done.returncode == 2
+    assert len(done.stderr.splitlines()) == 1
+    assert done.stderr.rstrip().endswith("Nothing has changed.")
+    assert names(tmp_path / "out") == []
+
+
+def test_repeated_keys_and_unknown_fields(tmp_path):
+    twice = good("t").replace('"input_tokens": 1,', '"input_tokens": 1, "input_tokens": 2,')
+    deep = good("d")[:-1] + ', "extra": [{"a": 1, "a": 2}]}'
+    odd = [good(str(i))[:-1] + ', "cache_write_tokns": 5}' for i in range(2)]
+    many = good("m")[:-1] + ', "b": 1, "c": 1, "d": 1}'
+    src = write_lines(tmp_path / "in.jsonl", [twice, deep, odd[0], many, odd[1]])
+    out = tmp_path / "records.jsonl"
+    assert ingest(src, "jsonl", out).records_written == 3
+    assert [r["reason"] for r in rejects(out)] == [
+        "key given twice: input_tokens", "key given twice: a"]
+    assert summary_lines(out)[-1] == (
+        "unknown_fields: 4 (cache_write_tokns, 2 records; b, 1 record; "
+        "c, 1 record; and 1 more)")
+    assert len(json.loads(summary_path(out).read_text())["unknown_fields"]) == 4
+    ingest(out, "jsonl", tmp_path / "again.jsonl")
+    assert "unknown_fields" not in "\n".join(summary_lines(tmp_path / "again.jsonl"))
+
+
+@pytest.mark.parametrize("fmt", ["openai", "claude"])
+def test_a_repeated_key_is_rejected_in_every_format(tmp_path, fmt):
+    src = write_lines(tmp_path / "in.jsonl", ['{"usage": {"a": 1, "a": 2}}'])
+    with pytest.raises(RejectedLine, match="key given twice: a"):
+        list(read_records(src, fmt))
+
+
+def test_a_folder_run_takes_capital_endings(tmp_path):
+    folder = tmp_path / "in"
+    folder.mkdir()
+    write_lines(folder / "a.JSONL", [good("a")])
+    write_lines(folder / "b.JSON", [good("b")])
+    assert ingest(folder, "jsonl", tmp_path / "records.jsonl").records_written == 2

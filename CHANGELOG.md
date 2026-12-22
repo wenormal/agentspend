@@ -39,9 +39,19 @@ All notable changes are listed here. The format follows
   without saying so.
 - When `report` cannot read a line of a records file, its error gives an ingest
   command that writes a clean copy under an unused name.
+- Amounts have at most 12 digits before the point, prices and caps at most 12
+  decimals, and a token count is at most 1,000,000,000,000,000.
+- A line with a key that stands twice in one object is rejected.
+- Top-level fields of a `jsonl` line that the record format does not have are
+  counted in the ingest output and summary.
 
 ### Fixed
 
+- A very large token count could end a command in an internal error. v0.1.1 has
+  this too.
+- Records files that differ only in their ending, such as `records.json` and
+  `records.jsonl`, shared side files, so a run could replace the counts of the
+  other. v0.1.1 has this too.
 - The rows of a table could add up to a cent less or more than its total. The
   demo in v0.1.1 did: 81.99 under a total of 82.00. They now add up.
 - At ingest a record dated before its model's first price row was not counted

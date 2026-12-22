@@ -1,9 +1,12 @@
 from decimal import Decimal
+from fractions import Fraction
+from random import Random
 
 import pytest
 
+from agentspend import report
 from agentspend.budget import (
-    BudgetFileError, Budgets, CurrencyError, check, load_budgets,
+    BudgetFileError, Budgets, CurrencyError, check, load_budgets, parse_estimate,
 )
 from agentspend.price import PriceTable
 from agentspend.types import Record
@@ -296,3 +299,88 @@ def test_a_yes_never_shows_nothing_left(spent, cap):
     assert v.allowed is True
     assert v.reason.startswith(f"spent {spent} of")
     assert v.reason.endswith("left 0.000001")
+
+
+@pytest.mark.parametrize("estimate", ["0.000000000001", "0.0000000000001", "1e-999999"])
+def test_the_cap_holds_at_the_twelfth_decimal(estimate):
+    caps = Budgets("USD", {("agent", "planner"): Decimal("50.000000000001")})
+    v = check(iter([rec("50.00")]), PRICES, caps, agent="planner",
+              estimate=estimate, month="2026-12")
+    assert v.allowed is False
+    assert v.estimate == Decimal("0.000000000001")
+
+
+def test_an_estimate_is_rounded_up_to_twelve_decimals():
+    assert parse_estimate("0.30000000000000004") == Decimal("0.300000000001")
+
+
+@pytest.mark.parametrize("estimate", ["1e999999", "1000000000000",
+                                      "999999999999.9999999999999"])
+def test_an_estimate_over_twelve_digits_is_refused(estimate):
+    with pytest.raises(ValueError, match="limit of 12 digits before the point"):
+        parse_estimate(estimate)
+
+
+@pytest.mark.parametrize("cap, limit", [
+    ("50." + "0" * 26 + "1", "12 decimals"),
+    ("1" + "0" * 12, "12 digits before the point"),
+])
+def test_a_cap_over_a_limit_makes_the_file_unusable(tmp_path, cap, limit):
+    path = tmp_path / "budgets.yaml"
+    path.write_text(f'currency: USD\nbudgets:\n  - agent: a\n    monthly_cap: "{cap}"\n')
+    with pytest.raises(BudgetFileError) as exc:
+        load_budgets(path)
+    assert exc.value.reason == f"entry 1: monthly_cap is over the limit of {limit}"
+
+
+BIG = "999999999999.999999999999"
+
+
+def table(rates):
+    row = {"model": "demo-large", "maker": "demo", "effective_from": "2026-01-01",
+           "source_url": "https://example.com/prices", "checked": "2026-12-01"}
+    keys = ("input_per_m", "output_per_m", "cache_read_per_m", "cache_write_per_m")
+    return PriceTable.from_dict({"models": [{**row, **dict(zip(keys, rates))}]})
+
+
+def counted(counts):
+    r = rec()
+    (r.input_tokens, r.output_tokens,
+     r.cache_read_tokens, r.cache_write_tokens) = counts
+    return r
+
+
+def test_the_largest_figures_are_exact_in_a_report_and_a_check():
+    prices = table([BIG] * 4)
+    records = [counted([10**15] * 4) for _ in range(1000)]
+    want = 1000 * 4 * 10**15 * Fraction(BIG) / 10**6
+    summary = report.summarize(records, "agent", prices=prices)
+    assert Fraction(summary.total) == want
+    text = "\n".join(report.render(summary, ledger_name="r", prices_name="p"))
+    assert "3,999,999,999,999,999,999,999,996.00 USD" in text
+    caps = Budgets("USD", {("agent", "planner"): Decimal(BIG)})
+    v = check(iter(records), prices, caps, agent="planner", month="2026-12")
+    assert v.allowed is False and Fraction(v.spent) == want
+
+
+def test_random_cases_agree_with_fractions():
+    random = Random(20261221)
+
+    def amount():
+        return f"{random.randrange(10**random.randrange(13))}.{random.randrange(10**12):012d}"
+
+    step = Fraction(1, 10**12)
+    for _ in range(1000):
+        rates = [amount() for _ in range(4)]
+        counts = [random.randrange(10**random.randrange(16) + 1) for _ in range(4)]
+        prices, record = table(rates), counted(counts)
+        spent = sum(c * Fraction(r) for c, r in zip(counts, rates)) / 10**6
+        assert Fraction(prices.cost(record)) == spent
+        estimate = random.choice([0, 1, 10**9]) * step
+        # A cap one step under, at or over the sum, cut to twelve decimals.
+        units = int((spent + estimate) / step) + random.choice([-1, 0, 1, 2])
+        caps = Budgets("USD", {("agent", "planner"): Decimal(f"{max(units, 1)}e-12")})
+        v = check(iter([record]), prices, caps, agent="planner", month="2026-12",
+                  estimate=Decimal(f"{int(estimate / step)}e-12"))
+        cap = max(units, 1) * step
+        assert v.allowed is (spent < cap and spent + estimate < cap)

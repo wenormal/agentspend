@@ -1,9 +1,10 @@
 # Input formats
 
 `agentspend ingest` reads three formats. Pick one with `--format`. Each file
-holds one JSON object per line, UTF-8. A folder of `.jsonl` or `.json` files
-works too, one object per line in each; the rejects files and summaries of
-ingest in it are skipped. A line that cannot be read goes to a
+holds one JSON object per line, UTF-8. A folder of `.jsonl` or `.json` files,
+in small or capital letters, works too, one object per line in each; the
+rejects files and summaries of ingest in it are skipped. A line that cannot be
+read goes to a
 rejects file with its line number and reason. A line with the same id as an
 earlier one is counted as a duplicate and dropped.
 
@@ -42,8 +43,8 @@ are required.
 
 For `openai` and `claude`, add a `metadata` object to the line with `agent`,
 `project`, `task_id` and, if you like, `session_id`. A name that is not given
-becomes `unknown`. A line whose `agent` or `project` is there and is not text
-is rejected.
+becomes `unknown`. A line is rejected when `metadata` is no object or when
+`agent`, `project`, `task_id` or `session_id` in it is not text.
 
 ## Fields that may be missing
 
@@ -72,7 +73,8 @@ A token count in a `jsonl` line that is given as text must be plain digits.
 
 The packaged price table holds list prices only. A `claude` call is not billed
 at list price when `service_tier` or `speed` is there and is not `standard`,
-or when `inference_geo` is `us`. The reader then adds the reason to the model
+or when `inference_geo` is `us`. Case and blanks at the ends do not matter. The
+reader then adds the reason to the model
 name, for example `claude-opus-5-6 (batch)` or `claude-opus-5-6 (fast, us)`.
 The table has no such row, so the report lists the call as unpriced and leaves
 it out of the total. It does not guess a price.
@@ -111,11 +113,18 @@ With `-o records.jsonl`, in the folder of that file:
   was rejected; one left by an earlier run is removed.
 - `records.ingest-summary.json`: the counts of this run. The report reads it.
 
-The files are whole or not there. Each is written under a temporary name and
-renamed at the end, the summary last. A run that ends early leaves what stood
-there before. A run that keeps no record is an error: it writes the rejects
-file, if any line was rejected, and leaves the records file alone. Ingest will
-not write over its input or into the input folder.
+Each file is written under a temporary name and renamed at the end: rejects,
+records, summary. The old rejects file and summary are moved aside first. A run
+that fails or is stopped before the records file is renamed puts them back, so
+nothing changes. After that the records file is new and no old summary is left.
+A run that keeps no record is an error: beside a records file it changes
+nothing, else it writes the rejects file. Ingest will not write over its input,
+into the input folder, to the name of a side file, or where the side files
+belong to another records file, such as `records.json`.
+
+Each run replaces the records file, so give a folder to read several files at
+once. Two runs to the same output at the same time can mix, so run one after
+the other.
 
 ## Not read
 

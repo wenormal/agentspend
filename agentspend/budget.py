@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from agentspend.fmt import one_line
+from agentspend.money import check_amount, exact, round_up
 from agentspend.price import PriceTable
 from agentspend.types import PriceError, Record
 from agentspend.yamlread import RepeatedKey, YamlError, read_yaml
@@ -136,6 +137,10 @@ def load_budgets(path: str | Path) -> Budgets:
                 path,
                 where + 'monthly_cap must be a decimal string above zero such as "50.00"',
             )
+        try:
+            check_amount(Decimal(cap), "monthly_cap")
+        except ValueError as exc:
+            raise BudgetFileError(path, where + str(exc)) from None
         if (kind, name) in caps:
             raise BudgetFileError(path, f"two caps for {kind} {one_line(name)}")
         caps[(kind, name)] = Decimal(cap)
@@ -143,7 +148,11 @@ def load_budgets(path: str | Path) -> Budgets:
 
 
 def parse_estimate(value: Any) -> Decimal:
-    """The estimated cost of the next call. Zero or more, never a float."""
+    """The estimated cost of the next call. Zero or more, never a float.
+
+    At most 12 digits before the point. More than 12 decimals are rounded up
+    to 12.
+    """
     if isinstance(value, (bool, float)):
         raise ValueError("estimate must be a Decimal, a whole number or a string")
     try:
@@ -152,7 +161,11 @@ def parse_estimate(value: Any) -> Decimal:
         raise ValueError("estimate must be zero or more") from None
     if not estimate.is_finite() or estimate < 0:
         raise ValueError("estimate must be zero or more")
-    return estimate if estimate else Decimal(0)
+    if not estimate:
+        return Decimal(0)
+    check_amount(estimate, "estimate", decimals=None)
+    # Rounding up may add a digit, so the limit is checked again.
+    return check_amount(round_up(estimate), "estimate")
 
 
 def parse_month(value: str | None) -> str:
@@ -232,6 +245,7 @@ def _between(
     return f"Spend is between {lo:,f} and {hi:,f} of {c:,f} {currency}{call}."
 
 
+@exact
 def check(
     records: Iterable[Record],
     prices: PriceTable,

@@ -51,6 +51,27 @@ The rows of a table are rounded so that they add up to the total, so a row can
 differ by one last digit from its own rounding, and two equal costs can print
 one digit apart.
 
+## Limits
+
+- An amount (a price, a cap, `reported_cost`) has at most 12 digits before the
+  point.
+- A price and a cap have at most 12 decimals. `reported_cost` keeps its
+  decimals.
+- A token count is at most 1,000,000,000,000,000.
+
+A usage line over a limit is rejected with the field and the limit. A price
+file or a budgets file over a limit is refused with exit code 2.
+
+## Repeated keys and unknown fields
+
+A line with a key that stands twice in one object, at any depth, is rejected,
+for example `key given twice: input_tokens`. This holds for every input format.
+
+In a `jsonl` line, a top-level key that is not in the table above is counted
+and the record is kept. Ingest then prints one more line, such as
+`unknown_fields: 1 (cache_write_tokns, 1 record)`, with at most three names,
+and writes the counts to the summary file.
+
 ## Price file
 
 `agentspend/prices.yaml` is the default price table. Rates are per million

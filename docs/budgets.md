@@ -22,6 +22,9 @@ make the whole file unusable. The currency must be the one in the price file.
 A name with a blank at its start or end is refused with exit code 2, in this
 file and in `--agent` or `--project`.
 
+A cap has at most 12 digits before the point and at most 12 decimals. A file
+over a limit is refused with exit code 2.
+
 ## The command
 
 ```sh
@@ -31,11 +34,18 @@ agentspend budget check records.jsonl --agent planner --estimate 0.05
 ```text
 allowed: planner, 2026-12
 spent 41.20 of 50.00 USD, this call 0.05, left after it 8.75
+agentspend: warning: planner has used 82.4% of its cap for 2026-12
 ```
+
+The last line is a warning on stderr: 41.20 is 82.4 percent of 50.00.
 
 Give `--agent` or `--project`, never both. `--estimate` is what you expect the
 next call to cost. `--budgets` and `--prices` name other files, and
 `--month YYYY-MM` another month.
+
+An estimate has at most 12 digits before the point, else the exit code is 2.
+One with more than 12 decimals is rounded up to 12, so a sum such as
+`0.30000000000000004` printed by a program still works.
 
 The answer is decided in this order:
 

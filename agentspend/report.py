@@ -14,6 +14,7 @@ from decimal import Decimal
 from typing import Iterable, Mapping
 
 from agentspend import fmt
+from agentspend.money import exact
 from agentspend.price import PriceTable
 from agentspend.types import PriceError, Record
 
@@ -67,6 +68,7 @@ def _group_key(rec: Record, by: str) -> str:
     return getattr(rec, by)
 
 
+@exact
 def summarize(
     records: Iterable[Record],
     by: str,
@@ -201,12 +203,43 @@ def _utc_day(ts: datetime) -> str:
     return ts.astimezone(timezone.utc).date().isoformat()
 
 
+_COUNTS = (
+    "lines_read", "records_written", "rejected", "duplicates_dropped",
+    "missing_call_id",
+)
+
+
+def _is_count(value: object) -> bool:
+    return type(value) is int and value >= 0
+
+
+def readable(ingest: Mapping) -> bool:
+    """True when the counts of an ingest summary can be used.
+
+    rejected and duplicates_dropped must be there. Every count that is there
+    is a whole number of zero or more, and unpriced is null or a list of
+    models with their records.
+    """
+    if not all(key in ingest for key in ("rejected", "duplicates_dropped")):
+        return False
+    if not all(_is_count(ingest[key]) for key in _COUNTS if key in ingest):
+        return False
+    unpriced = ingest.get("unpriced")
+    return unpriced is None or (
+        isinstance(unpriced, list)
+        and all(
+            isinstance(u, dict) and isinstance(u.get("model"), str)
+            and _is_count(u.get("records"))
+            for u in unpriced
+        )
+    )
+
+
 def rejected_lines(ingest: Mapping | None) -> int:
-    """Lines the ingest summary says were rejected. 0 with no summary."""
-    try:
-        return max(int((ingest or {}).get("rejected", 0)), 0)
-    except (TypeError, ValueError, OverflowError):
+    """Lines the ingest summary says were rejected. 0 when that is unknown."""
+    if ingest is None or not readable(ingest):
         return 0
+    return ingest["rejected"]
 
 
 def _total_line(s: Summary, prices_name: str, rejected: int) -> list[str]:
@@ -297,9 +330,14 @@ def _checks(s: Summary, ingest: Mapping | None) -> list[str]:
             "  Ingest summary not found: rejected lines and dropped duplicates"
         )
         lines.append("    are unknown.")
+    elif not readable(ingest):
+        lines.append(
+            "  Ingest summary cannot be read: rejected lines and dropped"
+        )
+        lines.append("    duplicates are unknown.")
     else:
-        lines.append(f"  duplicates_dropped: {int(ingest.get('duplicates_dropped', 0)):,}")
-        lines.append(f"  rejected: {int(ingest.get('rejected', 0)):,}")
+        lines.append(f"  duplicates_dropped: {ingest['duplicates_dropped']:,}")
+        lines.append(f"  rejected: {ingest['rejected']:,}")
     return lines
 
 
@@ -388,6 +426,7 @@ def _no_records(s: Summary, ledger_name: str) -> list[str]:
     ]
 
 
+@exact
 def render(
     s: Summary,
     *,

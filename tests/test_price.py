@@ -332,3 +332,18 @@ def test_unknown_and_repeated_keys_make_the_file_unusable(tmp_path, text, reason
     with pytest.raises(ValueError) as caught:
         load_prices(path)
     assert str(caught.value) == f"{path}: {reason}"
+
+
+@pytest.mark.parametrize("key, value, limit", [
+    ("input_per_m", "1000000000000", "12 digits before the point"),
+    ("output_per_m", "0.0000000000001", "12 decimals"),
+    ("prompt_over", 10**15 + 1, "1,000,000,000,000,000"),
+])
+def test_a_price_over_a_limit_is_refused(key, value, limit):
+    row = {"model": "m", "maker": "demo", "effective_from": "2026-01-01",
+           "input_per_m": "1", "output_per_m": "1", "cache_read_per_m": "1",
+           "cache_write_per_m": "1", "source_url": "https://example.com/p",
+           "checked": "2026-12-01", key: value}
+    with pytest.raises(PriceFileError) as exc:
+        PriceTable.from_dict({"models": [row]}, source="p.yaml")
+    assert str(exc.value) == f"p.yaml: models row 1: {key} is over the limit of {limit}"

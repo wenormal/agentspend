@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
 
+from agentspend.money import check_amount, check_count
+
 
 _DIGITS = re.compile(r"[0-9]+")
 
@@ -48,9 +50,10 @@ def _req_int(value: Any, name: str) -> int:
     if isinstance(value, str) and not _DIGITS.fullmatch(value):
         raise ValueError(f"{name} must be plain digits")
     try:
-        return int(value)
+        number = int(value)
     except ValueError:
         raise ValueError(f"{name} is a number too long to read") from None
+    return check_count(number, name)
 
 
 def _opt_decimal(value: Any, name: str) -> Decimal | None:
@@ -61,9 +64,10 @@ def _opt_decimal(value: Any, name: str) -> Decimal | None:
     if isinstance(value, float):
         value = repr(value)
     try:
-        return Decimal(value if isinstance(value, Decimal) else str(value))
+        number = Decimal(value if isinstance(value, Decimal) else str(value))
     except ArithmeticError:
         raise ValueError(f"{name} must be a number") from None
+    return check_amount(number, name, decimals=None)
 
 
 def _opt_str(value: Any, name: str) -> str | None:

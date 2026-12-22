@@ -6,16 +6,20 @@ reason; it never stops the run and is never dropped silently. Duplicates are
 dropped on call_id only. A record with no call_id is kept, counted, and never
 deduplicated.
 
-The files ingest writes are whole or not there: each is written under a
-temporary name in the output folder and renamed at the end, the summary last.
+Each file ingest writes is whole or not there: it is written under a
+temporary name in the output folder and renamed at the end. The old rejects
+file and summary are moved aside first, so counts never stand beside a records
+file of another run. The order is: rejects file, records file, summary.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import secrets
 import stat
+from dataclasses import fields
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Mapping
 
@@ -31,6 +35,7 @@ OLD_SUMMARY_NAME = "ingest-summary.json"
 _REJECTS_SUFFIX = ".rejects.jsonl"
 _SUFFIXES = (".jsonl", ".json")
 _BOM = b"\xef\xbb\xbf"
+_RECORD_KEYS = frozenset(f.name for f in fields(Record))
 
 RejectHook = Callable[[str, int, str, str], None]
 
@@ -53,18 +58,26 @@ def read_summary(records: str | Path) -> dict | None:
     """
     records = Path(records)
     for candidate in (summary_path(records), records.parent / OLD_SUMMARY_NAME):
-        try:
-            data = json.loads(candidate.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if (isinstance(data, dict) and isinstance(data.get("out_path"), str)
-                and Path(data["out_path"]).name == records.name):
+        data = _summary_in(candidate)
+        if data is not None and Path(data["out_path"]).name == records.name:
             return data
     return None
 
 
+def _summary_in(file: Path) -> dict | None:
+    """The data in a summary file when it names a records file, else None."""
+    try:
+        data = json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if isinstance(data, dict) and isinstance(data.get("out_path"), str):
+        return data
+    return None
+
+
 def _own_file(name: str) -> bool:
-    """True for a rejects file or a summary that ingest writes."""
+    """True for the name of a rejects file or a summary that ingest writes."""
+    name = name.lower()
     return name.endswith((_REJECTS_SUFFIX, SUMMARY_SUFFIX)) or name == OLD_SUMMARY_NAME
 
 
@@ -78,7 +91,7 @@ def _list_files(path: Path) -> tuple[list[tuple[Path, str]], bool]:
         for root, _, names in os.walk(path, onerror=unreadable):
             for name in names:
                 p = Path(root) / name
-                if (p.suffix in _SUFFIXES
+                if (p.suffix.lower() in _SUFFIXES
                         and not name.startswith(".")
                         and not _own_file(name)
                         # A broken link is kept, so that opening it fails aloud.
@@ -90,41 +103,57 @@ def _list_files(path: Path) -> tuple[list[tuple[Path, str]], bool]:
     raise LedgerError(str(path), "no such file or folder")
 
 
+def _no_repeats(pairs: list[tuple[str, object]]) -> dict:
+    """One JSON object. A repeated key would silently replace a value."""
+    obj: dict = {}
+    for key, value in pairs:
+        if key in obj:
+            raise BadRecord(f"key given twice: {one_line(key)}")
+        obj[key] = value
+    return obj
+
+
 def _read_line(
     raw: str,
     adapter: Callable[..., Record],
     context: Mapping[str, str] | None,
-) -> Record | str:
-    """A Record, or the reason this line cannot become one. Never raises."""
+) -> tuple[Record | str, dict]:
+    """A Record, or the reason this line cannot become one. Never raises.
+
+    The second part is the parsed object of a Record.
+    """
     try:
         try:
-            obj = json.loads(raw)
+            obj = json.loads(raw, object_pairs_hook=_no_repeats)
         except json.JSONDecodeError as exc:
-            return f"not valid JSON: {exc.msg}"
+            return f"not valid JSON: {exc.msg}", {}
         except ValueError as exc:
             if "integer string conversion" not in str(exc):
                 raise
-            return "a number is too long to read"
+            return "a number is too long to read", {}
         record = adapter(obj, context)
         # Text with half of a surrogate pair cannot be written as UTF-8.
         record.to_json_line().encode("utf-8")
-        return record
+        return record, obj
     except BadRecord as exc:
-        return str(exc).encode("utf-8", "backslashreplace").decode("utf-8")
+        return str(exc).encode("utf-8", "backslashreplace").decode("utf-8"), {}
     except UnicodeEncodeError:
-        return "text holds half of a surrogate pair"
+        return "text holds half of a surrogate pair", {}
     except RecursionError:
-        return "nesting is too deep"
+        return "nesting is too deep", {}
     except Exception as exc:  # last net: one odd line never stops the run
-        return f"cannot be read ({type(exc).__name__})"
+        return f"cannot be read ({type(exc).__name__})", {}
 
 
 def _scan(
     files: Iterable[tuple[Path, str]],
     fmt: str,
     context: Mapping[str, str] | None,
-) -> Iterator[tuple[str, int, str, Record | str]]:
-    """Yield (source, line_no, raw, Record or reject reason) per non-blank line."""
+) -> Iterator[tuple[str, int, str, Record | str, tuple[str, ...]]]:
+    """Yield (source, line_no, raw, Record or reason, unknown keys) per line.
+
+    Blank lines are skipped. Unknown keys are counted for jsonl only.
+    """
     adapter = ADAPTERS[fmt]
     for file, source in files:
         try:
@@ -138,9 +167,13 @@ def _scan(
                         raw = chunk.decode("utf-8").rstrip("\r\n")
                     except UnicodeDecodeError:
                         raw = chunk.decode("utf-8", errors="replace").rstrip("\r\n")
-                        yield source, line_no, raw, "not valid JSON: invalid UTF-8"
+                        yield source, line_no, raw, "not valid JSON: invalid UTF-8", ()
                         continue
-                    yield source, line_no, raw, _read_line(raw, adapter, context)
+                    result, obj = _read_line(raw, adapter, context)
+                    unknown = () if fmt != "jsonl" else tuple(
+                        key for key in obj if key not in _RECORD_KEYS
+                    )
+                    yield source, line_no, raw, result, unknown
         except OSError as exc:
             raise LedgerError(source, f"cannot read file ({exc.strerror})") from None
 
@@ -166,7 +199,7 @@ def read_records(
     path = Path(path)
     _check_format(path, fmt)
     files, _ = _list_files(path)
-    for source, line_no, raw, result in _scan(files, fmt, context):
+    for source, line_no, raw, result, _ in _scan(files, fmt, context):
         if isinstance(result, Record):
             yield result
         elif on_reject is None:
@@ -212,47 +245,88 @@ def _check_places(
             raise IngestError(str(target), "not a plain file. Choose another place.")
 
 
+def _check_owner(out: Path, summary_file: Path) -> None:
+    """Refuse to share side files with another records file that exists."""
+    data = _summary_in(summary_file)
+    if data is None:
+        return
+    other = out.parent / Path(data["out_path"]).name
+    if other.name != out.name and other.is_file() and not _same(other, out):
+        raise IngestError(str(summary_file), (
+            f"these are the counts of {other}, and {out.name} would share its "
+            "side files. Give another -o name."
+        ))
+
+
+def _temp_beside(path: Path) -> Path:
+    return path.parent / f".{path.name[:80]}.{secrets.token_hex(8)}.tmp"
+
+
 class _Staged:
     """A file written under a temporary name and renamed onto its target."""
 
     def __init__(self, target: Path) -> None:
-        self._dest = Path(os.path.realpath(target))  # a link stays a link
+        self.dest = Path(os.path.realpath(target))  # a link stays a link
         self._temp: Path | None = None
         self._handle = None
 
     def write(self, text: str) -> None:
         if self._handle is None:
-            name = f".{self._dest.name[:80]}.{secrets.token_hex(8)}.tmp"
-            temp = self._dest.parent / name
-            self._handle = open(temp, "x", encoding="utf-8", errors="backslashreplace")
-            self._temp = temp
+            self._temp = _temp_beside(self.dest)
+            self._handle = open(
+                self._temp, "x", encoding="utf-8", errors="backslashreplace"
+            )
         self._handle.write(text)
 
     def close(self) -> None:
         """Put every byte on disk. Call before the first commit."""
-        if self._handle is not None and not self._handle.closed:
-            self._handle.flush()
-            os.fsync(self._handle.fileno())
-            self._handle.close()
+        if self._handle is None or self._handle.closed:
+            return
+        self._handle.flush()
+        os.fsync(self._handle.fileno())
+        self._handle.close()
+        # Taken now: the old file may be moved aside before the rename.
+        with contextlib.suppress(FileNotFoundError):
+            os.chmod(self._temp, stat.S_IMODE(os.stat(self.dest).st_mode))
 
     def commit(self) -> None:
-        if self._temp is None:
-            return
-        try:
-            os.chmod(self._temp, stat.S_IMODE(os.stat(self._dest).st_mode))
-        except FileNotFoundError:
-            pass
-        os.replace(self._temp, self._dest)
-        self._temp = None
+        if self._temp is not None:
+            os.replace(self._temp, self.dest)
+
+    @property
+    def committed(self) -> bool:
+        """True when the file was renamed. Ask before discard."""
+        return self._handle is not None and not os.path.lexists(self._temp)
 
     def discard(self) -> None:
-        """Take the temporary file away, if it was not renamed."""
-        try:
-            if self._handle is not None:
+        """Take the temporary file away, if it was not renamed. Never raises."""
+        if self._handle is not None:
+            # A full disk makes close fail again. The file must still go.
+            with contextlib.suppress(OSError):
                 self._handle.close()
-        finally:
-            if self._temp is not None:
+        if self._temp is not None:
+            with contextlib.suppress(OSError):
                 self._temp.unlink(missing_ok=True)
+
+
+class _Aside:
+    """An old side file, out of the way until the records file is replaced."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.temp = _temp_beside(path)
+
+    def move(self) -> None:
+        with contextlib.suppress(FileNotFoundError):
+            os.replace(self.path, self.temp)
+
+    def restore(self) -> None:
+        if os.path.lexists(self.temp):
+            os.replace(self.temp, self.path)
+
+    def drop(self) -> None:
+        with contextlib.suppress(OSError):
+            self.temp.unlink(missing_ok=True)
 
 
 def ingest(
@@ -267,12 +341,15 @@ def ingest(
 
     Beside out it writes ``<out stem>.rejects.jsonl`` (only when a line was
     rejected; one left by an earlier run is otherwise removed) and
-    ``<out stem>.ingest-summary.json``. If the run ends early, what stood
-    there before is untouched.
+    ``<out stem>.ingest-summary.json``. If the run fails or is stopped before
+    the records file is replaced, what stood there before is put back. After
+    that, no old summary is left.
 
-    Raises IngestError when the output would write over or into the input,
-    before anything is read, and when no record was kept; then the rejects
-    file is written but the records file and the summary are not.
+    Raises IngestError before anything is read when out has the name of a side
+    file, would write over or into the input, or would share its side files
+    with another records file. Raises it too when no record was kept: then
+    nothing changes if the records file exists; if not, the rejects file is
+    written. A file that cannot be written raises OSError with its name.
 
     prices, when given, is the price table: a record it cannot price at the
     record's own time is listed as unpriced, as the report does. Without it,
@@ -282,23 +359,36 @@ def ingest(
     """
     path, out = Path(path), Path(out)
     _check_format(path, fmt)
+    if _own_file(out.name):
+        raise IngestError(str(out), (
+            "this name is kept for the side files of ingest. Give another -o name."
+        ))
     files, is_dir = _list_files(path)
     reject_file = out.parent / f"{out.stem}{_REJECTS_SUFFIX}"
     summary_file = summary_path(out)
     _check_places(path, is_dir, files, (out, reject_file, summary_file))
+    _check_owner(out, summary_file)
     out.parent.mkdir(parents=True, exist_ok=True)
 
     lines_read = written = rejected = dups = missing = 0
     seen: set[str] = set()
     unpriced_counts: dict[str, int] = {}
+    unknown_counts: dict[str, int] = {}
+    first_rejected: list[str] = []
     known = None if priced_models is None else set(priced_models)
     staged = [_Staged(p) for p in (out, reject_file, summary_file)]
     records_out, rejects_out, summary_out = staged
+    moved: list[_Aside] = []
+    target = out  # the file being worked on, for the error message
     try:
-        for source, line_no, raw, result in _scan(files, fmt, context):
+        for source, line_no, raw, result, unknown in _scan(files, fmt, context):
             lines_read += 1
             if not isinstance(result, Record):
                 rejected += 1
+                if len(first_rejected) < 3:
+                    where = f"{source} " if is_dir else ""
+                    first_rejected.append(f"{where}line {line_no}: {result}")
+                target = reject_file
                 rejects_out.write(json.dumps(
                     {"source": source, "line": line_no, "reason": result, "raw": raw},
                     ensure_ascii=False,
@@ -311,8 +401,11 @@ def ingest(
                 continue
             else:
                 seen.add(result.call_id)
+            target = out
             records_out.write(result.to_json_line() + "\n")
             written += 1
+            for key in unknown:
+                unknown_counts[key] = unknown_counts.get(key, 0) + 1
             priced = True
             if prices is not None:
                 try:
@@ -323,20 +416,33 @@ def ingest(
                 priced = result.model in known
             if not priced:
                 unpriced_counts[result.model] = unpriced_counts.get(result.model, 0) + 1
+        target = out
         records_out.close()
+        target = reject_file
         rejects_out.close()
 
         if not written:
+            count = (
+                f"no record was kept: {_plural(lines_read, 'line', 'lines')} read, "
+                f"{rejected:,} rejected"
+            )
+            if out.exists():
+                first = (
+                    f" First rejected: {'; '.join(first_rejected)}."
+                    if rejected else ""
+                )
+                more = " Give another -o to get the full list." if rejected else ""
+                raise IngestError(str(path), (
+                    f"{count}.{first} The records file {out} was left as it was.{more}"
+                ))
             if rejected:
                 rejects_out.commit()
             else:
                 reject_file.unlink(missing_ok=True)
             see = f" (see {reject_file})" if rejected else ""
-            state = "was left as it was" if out.exists() else "was not made"
-            raise IngestError(str(path), (
-                f"no record was kept: {_plural(lines_read, 'line', 'lines')} read, "
-                f"{rejected:,} rejected{see}. The records file {out} {state}."
-            ))
+            raise IngestError(
+                str(path), f"{count}{see}. The records file {out} was not made."
+            )
 
         result = IngestResult(
             records_written=written,
@@ -350,9 +456,7 @@ def ingest(
         if prices is not None or known is not None:
             unpriced = [
                 {"model": m, "records": n}
-                for m, n in sorted(
-                    unpriced_counts.items(), key=lambda kv: (-kv[1], kv[0])
-                )
+                for m, n in _most_first(unpriced_counts)
             ]
         summary = {
             "source": str(path),
@@ -362,24 +466,70 @@ def ingest(
             **result.to_dict(),
             "unpriced": unpriced,
         }
+        if unknown_counts:
+            summary["unknown_fields"] = [
+                {"field": k, "records": n} for k, n in _most_first(unknown_counts)
+            ]
+        target = summary_file
         summary_out.write(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
         summary_out.close()
 
+        # A link stays when a new file is written through it.
+        old_rejects = Path(os.path.realpath(reject_file)) if rejected else reject_file
+        moved = [_Aside(old_rejects), _Aside(summary_out.dest)]
+        old_name = out.parent / OLD_SUMMARY_NAME
+        data = _summary_in(old_name)
+        if data is not None and Path(data["out_path"]).name == out.name:
+            moved.append(_Aside(old_name))
+        for item in moved:
+            target = item.path
+            item.move()
+        if rejected:
+            target = reject_file
+            rejects_out.commit()
+        target = out
         records_out.commit()
-        try:
-            if rejected:
-                rejects_out.commit()
-            else:
-                reject_file.unlink(missing_ok=True)
-            summary_out.commit()
-        except BaseException:
-            # The old summary would now speak for another records file.
-            summary_file.unlink(missing_ok=True)
+        target = summary_file
+        summary_out.commit()
+        for item in moved:
+            item.drop()
+    except BaseException as exc:
+        replaced = records_out.committed
+        stuck = []
+        if replaced:
+            for item in moved:
+                item.drop()
+        elif moved:
+            if rejects_out.committed:
+                with contextlib.suppress(OSError):
+                    rejects_out.dest.unlink(missing_ok=True)
+            for item in moved:
+                try:
+                    item.restore()
+                except OSError:
+                    stuck.append(f"{item.path} is at {item.temp}")
+        if not isinstance(exc, OSError):
             raise
+        if replaced:
+            state = (
+                "The records file was replaced and its counts are not known. "
+                "Fix this and run ingest again"
+            )
+        elif stuck:
+            state = f"The records file is as it was. Put back by hand: {'; '.join(stuck)}"
+        else:
+            state = "Nothing has changed"
+        raise OSError(
+            exc.errno, f"{exc.strerror or exc}. {state}.", str(target)
+        ) from None
     finally:
         for item in staged:
             item.discard()
     return result
+
+
+def _most_first(counts: Mapping[str, int]) -> list[tuple[str, int]]:
+    return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -440,4 +590,13 @@ def summary_lines(summary: Mapping | str | Path) -> list[str]:
             for u in unpriced
         )
         lines.append(f"unpriced_models: {len(unpriced):,} ({parts})")
+    unknown = summary.get("unknown_fields")
+    if unknown:
+        parts = [
+            f"{u['field']}, {_plural(u['records'], 'record', 'records')}"
+            for u in unknown[:3]
+        ]
+        if len(unknown) > 3:
+            parts.append(f"and {len(unknown) - 3:,} more")
+        lines.append(f"unknown_fields: {len(unknown):,} ({'; '.join(parts)})")
     return [one_line(line) for line in lines]

@@ -181,8 +181,11 @@ def test_unexpected_ingest_error_exits_2(capsys, tmp_path, monkeypatch):
     assert code == 2 and "internal error: RuntimeError: boom" in err
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="needs SIGTERM")
-def test_stopped_ingest_takes_its_temporary_files_away(capsys, tmp_path, monkeypatch):
+@pytest.mark.skipif(sys.platform == "win32", reason="needs SIGHUP")
+@pytest.mark.parametrize("name", ["SIGINT", "SIGTERM", "SIGHUP"])
+def test_stopped_ingest_takes_its_temporary_files_away(
+        capsys, tmp_path, monkeypatch, name):
+    number = getattr(signal, name)
     src = one_record(tmp_path / "in.jsonl")
     out = tmp_path / "records.jsonl"
     out.write_text("old\n")
@@ -190,10 +193,11 @@ def test_stopped_ingest_takes_its_temporary_files_away(capsys, tmp_path, monkeyp
 
     def stop_after_write(self, text):
         real(self, text)
-        os.kill(os.getpid(), signal.SIGTERM)
+        os.kill(os.getpid(), number)
 
     monkeypatch.setattr(ingest_module._Staged, "write", stop_after_write)
-    code, _, _ = run(capsys, "ingest", str(src), "--format", "jsonl", "-o", str(out))
-    assert code == 128 + signal.SIGTERM
+    code, _, err = run(capsys, "ingest", str(src), "--format", "jsonl", "-o", str(out))
+    assert code == 128 + number
+    assert err == "agentspend: stopped\n"
     assert out.read_text() == "old\n"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["in.jsonl", "records.jsonl"]

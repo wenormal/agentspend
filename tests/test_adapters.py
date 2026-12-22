@@ -267,3 +267,52 @@ def test_metadata_that_is_not_an_object_is_rejected(value):
 def test_an_id_that_is_not_text_is_rejected(key):
     with pytest.raises(BadRecord, match=f"metadata.{key} must be text"):
         parse_claude(claude_line(metadata={key: 7}))
+
+
+def jsonl_line(**kw):
+    line = {"ts": "2026-12-01T00:00:00Z", "agent": "a", "project": "p",
+            "task_id": "t", "maker": "demo", "model": "m",
+            "input_tokens": 1, "output_tokens": 1}
+    return {**line, **kw}
+
+
+@pytest.mark.parametrize("key, value, limit", [
+    ("input_tokens", 10**15 + 1, "1,000,000,000,000,000"),
+    ("cache_read_tokens", "9" * 40, "1,000,000,000,000,000"),
+    ("reported_cost", "1000000000000", "12 digits before the point"),
+    ("reported_cost", "1e999999", "12 digits before the point"),
+])
+def test_a_usage_line_over_a_limit_is_rejected(key, value, limit):
+    with pytest.raises(BadRecord) as exc:
+        parse_jsonl(jsonl_line(**{key: value}))
+    assert str(exc.value) == f"bad value: {key} is over the limit of {limit}"
+
+
+def test_the_largest_count_and_long_decimals_are_kept():
+    rec = parse_jsonl(jsonl_line(input_tokens=10**15,
+                                 reported_cost="0." + "1" * 40))
+    assert rec.input_tokens == 10**15
+    assert str(rec.reported_cost) == "0." + "1" * 40
+
+
+def test_counts_of_other_formats_have_the_limit():
+    openai = {"model": "m", "created": 0, "usage": {
+        "prompt_tokens": 10**16, "completion_tokens": 1}}
+    with pytest.raises(BadRecord, match="usage.prompt_tokens is over the limit"):
+        parse_openai(openai)
+    claude = {"ts": "2026-12-01T00:00:00Z", "model": "m", "usage": {
+        "input_tokens": 1, "output_tokens": 10**16}}
+    with pytest.raises(BadRecord, match="usage.output_tokens is over the limit"):
+        parse_claude(claude)
+
+
+@pytest.mark.parametrize("usage, model", [
+    ({"inference_geo": "US"}, "m (us)"),
+    ({"inference_geo": " us "}, "m (us)"),
+    ({"service_tier": "Standard", "speed": " STANDARD "}, "m"),
+    ({"service_tier": "Batch "}, "m (batch)"),
+])
+def test_case_and_end_blanks_do_not_change_a_price(usage, model):
+    line = {"ts": "2026-12-01T00:00:00Z", "model": "m",
+            "usage": {"input_tokens": 1, "output_tokens": 1, **usage}}
+    assert parse_claude(line).model == model

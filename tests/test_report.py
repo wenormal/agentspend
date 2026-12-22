@@ -1,3 +1,4 @@
+import json
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
@@ -268,3 +269,38 @@ def test_printed_rows_add_up_to_the_total_and_to_100(demo_data, by, limit):
     assert sum(figure(p) for _, p in priced) == Decimal("100.0") == figure(share)
     assert len({len(a.split(".")[1]) for a, _ in priced if a[0] != "<"}) == 1
     assert f"{total} USD" in next(l for l in lines if l.startswith("Total spend:"))
+
+
+@pytest.mark.parametrize("key, value", [
+    ("rejected", "many"), ("rejected", None), ("rejected", []),
+    ("duplicates_dropped", True), ("duplicates_dropped", 1.5),
+    ("lines_read", -3), ("unpriced", "m"), ("unpriced", [{"model": "m"}]),
+])
+def test_a_summary_that_cannot_be_used_is_said(tmp_path, capsys, key, value):
+    records = tmp_path / "records.jsonl"
+    records.write_text(rec(model="claude-x").to_json_line() + "\n")
+    summary = {"out_path": str(records), "rejected": 0, "duplicates_dropped": 0,
+               key: value}
+    (tmp_path / "records.ingest-summary.json").write_text(json.dumps(summary))
+    prices = tmp_path / "prices.yaml"
+    prices.write_text(
+        'models:\n  - {model: claude-x, maker: demo, effective_from: "2026-01-01",\n'
+        '     input_per_m: "1", output_per_m: "1", cache_read_per_m: "1",\n'
+        '     cache_write_per_m: "1", source_url: x, checked: "2026-12-01"}\n')
+    budgets = tmp_path / "budgets.yaml"
+    budgets.write_text(
+        'currency: USD\nbudgets:\n  - {agent: a1, monthly_cap: "50"}\n')
+
+    assert cli.main(["report", str(records), "--prices", str(prices)]) == 0
+    out = capsys.readouterr()
+    assert out.err == ""
+    assert ("Ingest summary cannot be read: rejected lines and dropped duplicates "
+            "are unknown.") in " ".join(out.out.split())
+    assert "Total spend:    1.00 USD\n" in out.out
+
+    assert cli.main(["budget", "check", str(records), "--agent", "a1", "--month",
+                     "2026-12", "--budgets", str(budgets),
+                     "--prices", str(prices)]) == 0
+    assert capsys.readouterr().err == (
+        "agentspend: warning: the ingest summary cannot be read: rejected lines "
+        "and dropped duplicates are unknown\n")

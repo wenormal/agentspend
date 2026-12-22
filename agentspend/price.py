@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from agentspend.fmt import one_line
+from agentspend.money import check_amount, check_count, exact
 from agentspend.types import PriceError, Record, _parse_ts
 from agentspend.yamlread import RepeatedKey, YamlError, read_yaml
 
@@ -55,7 +56,7 @@ def _rate(value: Any, name: str) -> Decimal:
         raise ValueError(f"{name} is not a number: {value!r}") from None
     if not rate.is_finite() or rate < 0:
         raise ValueError(f"{name} must be zero or more: {value!r}")
-    return rate
+    return check_amount(rate, name)
 
 
 def _effective_from(value: Any) -> datetime:
@@ -87,7 +88,7 @@ def _prompt_over(value: Any) -> int | None:
         return None
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError(f"prompt_over must be a whole number: {value!r}")
-    return value
+    return check_count(value, "prompt_over")
 
 
 def _prompt(record: Record) -> int:
@@ -213,6 +214,7 @@ class PriceTable:
             default=None,
         )
 
+    @exact
     def cost(self, record: Record) -> Decimal:
         """Cost of one record. Raises PriceError when it cannot be priced.
 
@@ -237,6 +239,7 @@ class PriceTable:
                 total += one_hour * row.cache_write_1h_per_m
         return total / _MILLION
 
+    @exact
     def cost_range(self, record: Record) -> tuple[Decimal, Decimal]:
         """(low, high) cost of one record. Raises PriceError where cost does.
 

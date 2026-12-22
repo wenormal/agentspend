@@ -114,10 +114,10 @@ With `-o records.jsonl`, in the folder of that file:
 - `records.ingest-summary.json`: the counts of this run. The report reads it.
 
 Each file is written under a temporary name and renamed at the end: rejects,
-records, summary. The old rejects file and summary are moved aside first. A run
-that fails or is stopped before the records file is renamed puts them back, so
-nothing changes. After that the records file is new and no old summary is left.
-A run that keeps no record is an error: beside a records file it changes
+records, summary. The old rejects file and summary are moved aside first. If the
+run fails, or gets Ctrl-C, SIGTERM or SIGHUP, before the records file is renamed
+they are put back. After that the records file is new and no old summary is
+left. A run that keeps no record is an error: beside a records file it changes
 nothing, else it writes the rejects file. Ingest will not write over its input,
 into the input folder, to the name of a side file, or where the side files
 belong to another records file, such as `records.json`.

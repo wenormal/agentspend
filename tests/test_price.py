@@ -263,3 +263,48 @@ def test_tier_file_errors_name_the_model(rows):
 def test_prompt_over_must_be_a_whole_number(over):
     with pytest.raises(PriceFileError, match="prompt_over"):
         PriceTable.from_dict({"models": [example(), example(prompt_over=over)]})
+
+
+def split_table(**extra):
+    row = {
+        "model": "example-model", "maker": "demo", "effective_from": "2026-01-01",
+        "input_per_m": "4", "output_per_m": "20", "cache_read_per_m": "1",
+        "cache_write_per_m": "5", "source_url": "synthetic",
+        "checked": "2026-12-01", **extra,
+    }
+    return PriceTable.from_dict({"models": [row]})
+
+
+def writes(cw=100_000, cw1=None):
+    return rec(CHANGE, model="example-model", inp=1_000, out=1_000, cw=cw, cw1=cw1)
+
+
+@pytest.mark.parametrize("one_hour, low, high", [
+    ("8", "0.524", "0.824"),
+    ("2", "0.224", "0.524"),  # the lower figure comes first
+])
+def test_cost_range_of_an_unsplit_record(one_hour, low, high):
+    table = split_table(cache_write_1h_per_m=one_hour)
+    assert table.cost_range(writes()) == (Decimal(low), Decimal(high))
+    assert table.cost(writes()) == Decimal("0.524")
+
+
+@pytest.mark.parametrize("record, cost", [
+    (writes(cw1=40_000), "0.644"),
+    (writes(cw=None), "0.024"),
+    (writes(cw=0), "0.024"),
+])
+def test_cost_range_is_one_figure_when_nothing_is_uncertain(record, cost):
+    table = split_table(cache_write_1h_per_m="8")
+    assert table.cost_range(record) == (Decimal(cost), Decimal(cost))
+
+
+def test_cost_range_of_a_row_with_no_one_hour_price():
+    assert split_table().cost_range(writes()) == (Decimal("0.524"), Decimal("0.524"))
+
+
+def test_cost_range_raises_where_cost_does():
+    with pytest.raises(PriceError):
+        split_table().cost_range(writes(cw1=1))
+    with pytest.raises(PriceError):
+        split_table().cost_range(rec(CHANGE, model="other-model"))

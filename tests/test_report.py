@@ -3,8 +3,9 @@ from decimal import Decimal
 
 import pytest
 
-from agentspend import report
-from agentspend.price import PriceTable
+from agentspend import cli, report
+from agentspend.ingest import read_records
+from agentspend.price import PriceTable, load_prices
 from agentspend.types import Record
 
 PRICES = PriceTable.from_dict({
@@ -89,7 +90,7 @@ def test_unpriced_listed_with_na_and_total_incomplete():
     text = "\n".join(lines)
     assert "Total spend:    1.00 USD (incomplete: 1 model has no price)" in text
     assert "unpriced_models: 1" in text
-    assert "(m-new, 1 record; their cost is not in the total)" in text
+    assert "(m-new, 1 record; its cost is not in the total)" in text
     row = next(l for l in lines if l.strip().startswith("m-new") and "n/a" in l)
     assert row.split()[-1] == "1"
 
@@ -222,8 +223,48 @@ def test_unsplit_cache_writes_line_shows_a_count_and_is_absent_at_zero():
     assert s.cache_writes_unsplit == 2
     at = out.index("  cache_writes_unsplit: 2")
     before = " ".join(" ".join(out[:at]).split())
-    assert before.endswith("(m-new, 1 record; their cost is not in the total)")
+    assert before.endswith("(m-new, 1 record; its cost is not in the total)")
     assert out[at + 1] == "    (priced at the 5-minute rate, so the total may be low)"
     s, out = lines([rec(cw=0), rec()])
     assert s.cache_writes_unsplit == 0
     assert "cache_writes_unsplit" not in "\n".join(out)
+
+
+def test_one_priced_task_and_one_unpriced_record_use_the_singular():
+    recs = [rec(task="t1"), rec(task="t2", model="m-new")]
+    s = report.summarize(recs, "agent", prices=PRICES)
+    text = "\n".join(report.render(s, ledger_name="r", prices_name="prices.yaml"))
+    assert "(mean over 1 fully priced task)" in text
+    two = report.summarize(recs + [rec(model="m-new")], "agent", prices=PRICES)
+    text = "\n".join(report.render(two, ledger_name="r", prices_name="prices.yaml"))
+    assert "(m-new, 2 records; their cost is not in the total)" in text
+
+
+@pytest.fixture(scope="module")
+def demo_data(tmp_path_factory):
+    out = tmp_path_factory.mktemp("tables") / "agentspend-demo"
+    assert cli.main(["demo", "--out", str(out)]) == 0
+    return list(read_records(out / "records.jsonl")), load_prices(out / "prices.yaml")
+
+
+def figure(cell):
+    cell = cell.rstrip("%")
+    return Decimal(0) if cell.startswith("<") else Decimal(cell.replace(",", ""))
+
+
+@pytest.mark.parametrize("limit", [None, 1, 2, 5])
+@pytest.mark.parametrize("by", report.BY_KEYS)
+def test_printed_rows_add_up_to_the_total_and_to_100(demo_data, by, limit):
+    records, prices = demo_data
+    s = report.summarize(records, by, prices=prices)
+    lines = report.render(s, ledger_name="r", prices_name="prices.yaml", limit=limit)
+    first = lines.index(f"Spend by {by} (USD)") + 2
+    last = next(i for i in range(first, len(lines))
+                if lines[i].split()[:1] == ["Total"])
+    rows = [l.split()[-3:-1] for l in lines[first:last]]
+    total, share = lines[last].split()[1:3]
+    priced = [r for r in rows if r[0] != "n/a"]
+    assert sum(figure(a) for a, _ in priced) == figure(total)
+    assert sum(figure(p) for _, p in priced) == Decimal("100.0") == figure(share)
+    assert len({len(a.split(".")[1]) for a, _ in priced if a[0] != "<"}) == 1
+    assert f"{total} USD" in next(l for l in lines if l.startswith("Total spend:"))

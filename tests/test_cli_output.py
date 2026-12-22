@@ -309,3 +309,24 @@ def test_budget_internal_error_exits_2(spend, monkeypatch, failure):
     monkeypatch.setattr(cli.budget, "load_budgets", fail)
     code, out, _ = spend([])
     assert code == 2 and out == ""
+
+
+def test_budget_uncertain_cache_write_price(spend, tmp_path):
+    from agentspend.types import Record
+
+    (tmp_path / "budgets.yaml").write_text(
+        'currency: USD\nbudgets:\n  - agent: writer\n    monthly_cap: "0.60"\n')
+    (tmp_path / "prices.yaml").write_text(
+        UNIT_PRICES.replace('input_per_m: "1"', 'input_per_m: "4"')
+        .replace('output_per_m: "1"', 'output_per_m: "20"')
+        .replace('cache_write_per_m: "1"',
+                 'cache_write_per_m: "5"\n    cache_write_1h_per_m: "8"'))
+    line = Record(
+        call_id=None, ts="2026-12-05T12:00:00Z", agent="writer",
+        project="docs-site", task_id="t1", session_id=None, maker="demo",
+        model="demo-large", input_tokens=1_000, output_tokens=1_000,
+        cache_read_tokens=None, cache_write_tokens=100_000,
+        reported_cost=None).to_json_line() + "\n"
+    assert spend([line], who=("--agent", "writer")) == error(
+        "cannot decide: 1 record of writer in 2026-12 does not say which cache "
+        "write price applies. Spend is between 0.53 and 0.83 of 0.60 USD.")

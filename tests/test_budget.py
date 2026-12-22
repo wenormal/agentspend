@@ -182,3 +182,73 @@ def test_file_errors(tmp_path, text, reason):
 def test_missing_file(tmp_path):
     with pytest.raises(BudgetFileError, match="cannot read file"):
         load_budgets(tmp_path / "none.yaml")
+
+
+SPLIT_PRICES = PriceTable.from_dict({"currency": "USD", "models": [{
+    "model": "demo-large", "maker": "demo", "effective_from": "2026-01-01",
+    "input_per_m": "4", "output_per_m": "20", "cache_read_per_m": "1",
+    "cache_write_per_m": "5", "cache_write_1h_per_m": "8",
+    "source_url": "https://example.com/prices", "checked": "2026-12-01",
+}]})
+
+
+def unsplit_rec(model="demo-large"):
+    return Record(
+        call_id=None, ts="2026-12-05T12:00:00Z", agent="writer",
+        project="docs-site", task_id="t1", session_id=None, maker="demo",
+        model=model, input_tokens=1_000, output_tokens=1_000,
+        cache_read_tokens=None, cache_write_tokens=100_000, reported_cost=None,
+    )
+
+
+def ask_split(cap, records=None, estimate="0"):
+    caps = Budgets("USD", {("agent", "writer"): Decimal(cap)})
+    return check(records or [unsplit_rec()], SPLIT_PRICES, caps, agent="writer",
+                 estimate=estimate, month="2026-12")
+
+
+def test_an_unsplit_write_that_decides_the_answer_cannot_be_decided():
+    v = ask_split("0.60")
+    assert v.allowed is None
+    assert (v.spent, v.spent_high) == (Decimal("0.524"), Decimal("0.824"))
+    assert v.reason == (
+        "1 record of writer in 2026-12 does not say which cache write price "
+        "applies. Spend is between 0.53 and 0.83 of 0.60 USD.")
+
+
+def test_allowed_shows_the_high_figure():
+    v = ask_split("0.90")
+    assert v.allowed is True and v.spent == Decimal("0.524")
+    assert v.reason == "spent 0.83 of 0.90 USD, left 0.07"
+
+
+def test_refused_at_the_lower_price():
+    v = ask_split("0.50")
+    assert v.allowed is False
+    assert v.reason == "spent 0.53 of 0.50 USD. The cap is reached."
+
+
+def test_the_estimate_counts_at_both_prices():
+    assert ask_split("0.90", estimate="0.07").allowed is True
+    assert ask_split("0.90", estimate="0.08").allowed is None
+    assert ask_split("0.90", estimate="0.38").allowed is False
+
+
+def test_more_than_one_unsplit_record_and_an_unpriced_one_first():
+    v = ask_split("2.00", [unsplit_rec()] * 3)
+    assert v.reason.startswith(
+        "3 records of writer in 2026-12 do not say which cache write price applies.")
+    v = ask_split("0.60", [unsplit_rec(), unsplit_rec("demo-x")])
+    assert v.allowed is None and "has no price" in v.reason
+
+
+def test_figures_that_would_look_the_same_show_four_decimals():
+    one_hour = PriceTable.from_dict({"models": [{
+        "model": "demo-large", "maker": "demo", "effective_from": "2026-01-01",
+        "input_per_m": "4", "output_per_m": "20", "cache_read_per_m": "1",
+        "cache_write_per_m": "5", "cache_write_1h_per_m": "5.01",
+        "source_url": "synthetic", "checked": "2026-12-01",
+    }]})
+    caps = Budgets("USD", {("agent", "writer"): Decimal("0.5245")})
+    v = check([unsplit_rec()], one_hour, caps, agent="writer", month="2026-12")
+    assert v.reason.endswith("Spend is between 0.5240 and 0.5250 of 0.5245 USD.")

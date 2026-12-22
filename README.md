@@ -44,7 +44,7 @@ Spend by agent (USD)
   Agent       Spend   Share  Records
   reviewer    37.54   45.8%    1,193
   planner     35.26   43.0%      772
-  triage       5.24    6.4%    1,208
+  triage       5.25    6.4%    1,208
   summariser   3.95    4.8%      827
   Total       82.00  100.0%    4,000
 

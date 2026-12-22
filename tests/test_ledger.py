@@ -121,3 +121,21 @@ def test_two_processes_leave_400_whole_lines(tmp_path):
     assert len(records) == 400
     assert len({r.call_id for r in records}) == 400
     assert path.read_bytes().count(b"\n") == 400
+
+
+def test_an_uncertain_cache_write_price_raises(tmp_path):
+    prices = PriceTable.from_dict({"models": [{
+        "model": "demo-large", "maker": "demo", "effective_from": "2026-01-01",
+        "input_per_m": "4", "output_per_m": "20", "cache_read_per_m": "1",
+        "cache_write_per_m": "5", "cache_write_1h_per_m": "8",
+        "source_url": "synthetic", "checked": "2026-12-01",
+    }]})
+    caps = Budgets("USD", {("agent", "writer"): Decimal("0.60")})
+    book = Ledger(tmp_path / "records.jsonl", prices, caps)
+    book.record(Record(
+        call_id=None, ts="2026-12-05T12:00:00Z", agent="writer", project="docs-site",
+        task_id="t1", session_id=None, maker="demo", model="demo-large",
+        input_tokens=1_000, output_tokens=1_000, cache_read_tokens=None,
+        cache_write_tokens=100_000, reported_cost=None))
+    with pytest.raises(LedgerError, match="which cache write price applies"):
+        book.check_budget(agent="writer", month="2026-12")

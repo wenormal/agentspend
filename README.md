@@ -162,7 +162,7 @@ One-page summary: [docs/QUICKTEACH.md](docs/QUICKTEACH.md).
 
 | Maker | Status | Tested on |
 |---|---|---|
-| Claude | Tested | Generic JSONL format, 12 recorded calls, claude-opus-5-5, 2026-12-20. The response reader also read the 863 recorded messages of the message by message check, whose rows are private. |
+| Claude | Tested | Generic JSONL format, 12 recorded calls, claude-opus-5-5, 2026-12-20. The response reader also read the 863 recorded messages of the message by message check, whose rows are private; [docs/checks.md](docs/checks.md) says how and on which commit. |
 | OpenAI-compatible responses | Untested | Contributions welcome. |
 
 ## Limits

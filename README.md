@@ -6,6 +6,10 @@ Prices AI agent usage records, checks monthly budgets and reports spend, in the 
 
 Phase 3 of 4. Version v0.3.0. Early release: the parts listed under Works now are tested; the rest is on the roadmap.
 
+![Agent spend page of the demo, 2026-10-01 to 2026-11-29. Total spend 81.48 USD, incomplete because 1 model has no price. 1 of 4 caps is at cap. Cost per task 0.1253 USD. Cache hit rate 22.4%. Budgets: reviewer 15.91 of 15.00 USD, at cap; docs-site at least 10.24 of 20.00 USD, cannot decide; planner 14.75 of 17.00 USD, near cap; triage 2.12 of 5.00 USD, under cap. Below them, one bar per day.](docs/dashboard.png)
+
+The first part of the page that `agentspend demo` writes, with synthetic data.
+
 ## Works now
 
 - Ingest generic JSONL, OpenAI-compatible responses and one more maker's responses, named in the maker table.
@@ -69,7 +73,7 @@ Next: agentspend report agentspend-demo/records.jsonl \
   --prices agentspend-demo/prices.yaml --by model
 ```
 
-The demo also writes the report as a page, `agentspend-demo/dashboard.html`.
+The demo also writes the report as a page, `agentspend-demo/dashboard.html`. The picture at the top shows its first part.
 
 ## Try it
 

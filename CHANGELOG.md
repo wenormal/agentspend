@@ -7,14 +7,20 @@ All notable changes are listed here. The format follows
 
 ### Added
 
-- A reader for one more maker's responses, named in the maker table.
+- A reader for one more maker's responses, named in the maker table. A call
+  marked as batch, another service tier, fast mode or US region shows as
+  unpriced.
 - List prices for that maker, each row with its source and date.
-- A price for one-hour cache writes.
+- A price and a record field for one-hour cache writes. The report counts the
+  records whose cache writes have no split and are priced at the five-minute
+  price.
 - A price by prompt length.
-- Monthly budgets and `agentspend budget check`.
-- A ledger: a records file with a budget check over it.
-- Three pages in docs: budgets and input formats are new, and the record
-  format page covers the new fields and prices.
+- Monthly budgets, `agentspend budget check` and a ledger in Python that adds
+  records to a records file and checks a budget over it. The check says cannot
+  decide when a missing price or a missing cache write split could change the
+  answer.
+- Pages in docs on budgets and input formats. The record format page covers the
+  new fields and prices.
 
 ### Changed
 
@@ -22,39 +28,40 @@ All notable changes are listed here. The format follows
   denial-of-service bug (CVE-2026-142207).
 - Every amount in a table has the same number of decimals.
 - The ingest summary is named after its records file:
-  `records.ingest-summary.json` for `records.jsonl`.
-- An ingest run that keeps no record is an error with exit code 2.
-- Every error of `ingest` has exit code 2.
-- A token count given as text must be plain digits. A `metadata` agent or
-  project that is not text, and an empty `service_tier`, `speed` or
-  `inference_geo`, are rejected.
-- `metadata` that is not an object, and a `task_id` or `session_id` in it that
-  is not text, are rejected.
-- A price file with a repeated key or an unknown key is refused, with exit
-  code 2.
-- The total spend line says incomplete when ingest rejected lines.
-- The demo's next command names the demo's price file and may take two lines.
+  `records.ingest-summary.json` for `records.jsonl`. With one name for a whole
+  folder, the report could show the counts of another records file. v0.1.1 has
+  this too.
+- Every error of `ingest` has exit code 2. A run that keeps no record is now
+  an error; in v0.1.1 it looked fine.
+- A token count given as text must be plain digits.
+- `metadata` that is not an object, and an `agent`, `project`, `task_id` or
+  `session_id` in it that is not text, are rejected. v0.1.1 used another name
+  without saying so.
+- When `report` cannot read a line of a records file, its error gives an ingest
+  command that writes a clean copy under an unused name.
 
 ### Fixed
 
-- The rows of a table could add up to a cent less or more than its total.
-  The demo in v0.1.1 did: 81.99 under a total of 82.00. They now add up.
-- At ingest a record dated before a model's first price row was not
-  counted as unpriced.
-- Writing the output over the input lost records. v0.1.1 has this too.
-- One odd line stopped the run and left part of the records file. v0.1.1 has
+- The rows of a table could add up to a cent less or more than its total. The
+  demo in v0.1.1 did: 81.99 under a total of 82.00. They now add up.
+- At ingest a record dated before its model's first price row was not counted
+  as unpriced. v0.1.1 has this too.
+- Writing the output over the input lost records. Ingest now refuses to write
+  over its input or into the input folder. v0.1.1 has this too.
+- One odd line could stop the run and leave part of a records file. The line is
+  now rejected, and the files of ingest are written whole or not at all. v0.1.1
+  has this too.
+- A price given twice in one row was read as the last one, and an unknown key
+  was ignored. Such a price file is now refused. v0.1.1 has this too.
+- The total spend line did not say that rejected lines were left out of it. It
+  now says incomplete. v0.1.1 has this too.
+- The next command that the demo printed showed no spend. It now names the
+  demo's price file, shows the demo's total and may take two lines. v0.1.1 has
   this too.
-- The report could show the counts of another records file. v0.1.1 has this
-  too.
-- A run that wrote no record looked fine. v0.1.1 has this too.
-- A record added to a file with no line end at its end joined the line
-  before it.
-- A price given twice in one row was read as the last one, and a key that was
-  not known was ignored. v0.1.1 has this too.
-- The total spend line did not say that rejected lines were left out of it.
-  v0.1.1 has this too.
-- The demo in v0.1.1 printed a next command that showed no spend. It now shows
-  the demo's total.
+- A line break in an agent or model name could add lines to the report. v0.1.1
+  has this too.
+- The report wrote "their cost" for one record and "tasks" for one fully priced
+  task. v0.1.1 has this too.
 
 ## [0.1.1] - 2026-12-21
 

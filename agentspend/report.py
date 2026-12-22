@@ -55,6 +55,7 @@ class Summary:
     tasks_priced: int
     no_task_records: int
     all_synthetic: bool
+    cache_writes_unsplit: int
     groups: list[Group] = field(default_factory=list)
 
 
@@ -107,7 +108,7 @@ def summarize(
     task_state: dict[str, bool] = {}  # task id -> every record so far priced
     task_cost: dict[str, Decimal] = {}
     cache_num = cache_den = 0
-    missing = no_task = 0
+    missing = no_task = unsplit = 0
     for rec in kept:
         cost: Decimal | None = None
         if prices is not None:
@@ -129,6 +130,7 @@ def summarize(
         else:
             priced_n += 1
             total += cost
+            unsplit += prices.unsplit(rec)
             if listed:
                 spend[key] = (spend[key] or Decimal(0)) + cost
         if rec.task_id:
@@ -180,6 +182,7 @@ def summarize(
         tasks_priced=len(full_tasks),
         no_task_records=no_task,
         all_synthetic=bool(kept) and all(r.synthetic for r in kept),
+        cache_writes_unsplit=unsplit,
         groups=groups,
     )
 
@@ -267,6 +270,9 @@ def _checks(s: Summary, ingest: Mapping | None) -> list[str]:
         else:
             lines.append(f"{head} (their cost is not in the total)")
             lines += [f"    {p}" for p in parts]
+    if s.cache_writes_unsplit:
+        lines.append(f"  cache_writes_unsplit: {s.cache_writes_unsplit:,}")
+        lines.append("    (priced at the 5-minute rate, so the total may be low)")
     if ingest is None:
         lines.append(
             "  Ingest summary not found: rejected lines and dropped duplicates"

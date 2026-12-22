@@ -65,6 +65,8 @@ writes, so the five-minute price is not checked.
 python -m agentspend.bench 1000000
 ```
 
+The bench runs on macOS and Linux.
+
 **How many.** Two runs, one after the other. Each run had 1,000,000 lines:
 999,900 records and 100 duplicates. In both, the totals of the report and the
 page were equal. The usage file was 373.49 MB and the page 0.03 MB.

@@ -29,7 +29,7 @@ Measured 2026-12-22 UTC on commit 42b117e.
 - Job totals leaves out 5,355 of 7,396 jobs. With its 115 resumed sessions counted as misses it is 1,942 of 2,156 (90.1%).
 - Message by message covers only jobs whose messages add up to the job's own token totals.
 - Job totals and Message by message are not checks against a bill, and their rows are private. The costs worked out by hand in [tests/test_price.py](tests/test_price.py) can be run from here.
-- Each 1,000,000-record figure is the slower or larger of two runs on a busy Intel Mac with Python 3.12. Repeat it with `python -m agentspend.bench 1000000`.
+- Each 1,000,000-record figure is the slower or larger of two runs on a busy Intel Mac with Python 3.12. Repeat it with `python -m agentspend.bench 1000000`. The bench runs on macOS and Linux.
 - How each result was measured and what it does not show: [docs/checks.md](docs/checks.md).
 
 ## What you see

@@ -18,9 +18,10 @@ All notable changes are listed here. The format follows
 ### Changed
 
 - The demo's data changed, so its figures differ from v0.2.0.
-- The demo refuses a folder with files under its own file names that it did not
-  write. v0.2.0 wrote over them.
-- `report` holds no record in memory.
+- The demo writes over no file that differs from its own. v0.2.0 did.
+- `report` no longer keeps the records in memory.
+- With only `--since` or only `--until`, a period with no records reads
+  `from DATE on` or `up to DATE`.
 - Reading a records file is faster.
 
 ## [0.2.0] - 2026-12-22

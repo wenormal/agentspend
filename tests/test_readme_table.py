@@ -64,7 +64,8 @@ def test_shipped_table_has_the_tested_row_first_then_the_untested_row():
     assert len(rows) == 2 and rows[0][0] and rows[1][0]
     assert rows[0][1] == "Tested"
     assert rows[0][2].startswith("Generic JSONL format, 12 recorded calls, ")
-    assert rows[0][2].endswith(", 2026-12-20")
+    assert rows[0][2].endswith(
+        ", 2026-12-20. The response reader has only been tested on made-up lines.")
     assert rows[1][1:] == ["Untested", "Contributions welcome."]
 
 

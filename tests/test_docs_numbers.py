@@ -41,9 +41,51 @@ def test_every_number_matches():
     assert a == b and a
 
 
-def test_pending_rows_say_when():
-    for result in readme_results().values():
+def test_a_row_that_is_not_measured_says_when():
+    pending = [r for r in readme_results().values() if r.startswith("Not ")]
+    assert pending
+    for result in pending:
         assert re.fullmatch(r"Not yet measured, planned for v\d+\.\d+\.\d+", result)
+
+
+def test_both_pages_say_when_and_on_what_it_was_measured():
+    line = re.compile(r"^Measured \d{4}-\d{2}-\d{2} on commit [0-9a-f]{7}\.$", re.M)
+    assert line.findall(README) and line.findall(README) == line.findall(QUICK)
+
+
+def flat_results():
+    return " ".join(section(README, "Results").split())
+
+
+def number(pattern):
+    found = re.search(pattern, flat_results())
+    assert found, pattern
+    return int(found.group(1).replace(",", ""))
+
+
+def test_the_arithmetic_check_adds_up():
+    equal = number(r"([\d,]+) of [\d,]+ costs equal")
+    compared = number(r"of ([\d,]+) costs equal")
+    share = re.search(r"costs equal \(([\d.]+)%\)", flat_results()).group(1)
+    assert f"{100 * equal / compared:.1f}" == share == "95.1"
+    assert (equal, compared) == (1942, 2041)
+
+    groups = [int(n.replace(",", "")) for n in re.findall(
+        r"^- ([\d,]+) ", section(README, "Results"), re.M)]
+    left_out = number(r"([\d,]+) were left out")
+    assert len(groups) == 5 and sum(groups) == left_out == 5355
+    assert left_out + compared == number(r"holds ([\d,]+) finished jobs") == 7396
+
+    differ = number(r"Of the ([\d,]+) that differ")
+    higher = number(r"([\d,]+) were reported higher")
+    lower = number(r"higher and ([\d,]+) lower")
+    assert higher + lower == differ == compared - equal
+
+
+def test_the_summary_quotes_the_same_left_out_counts():
+    quick = " ".join(QUICK.split())
+    assert "5,355 of the 7,396 jobs in the log were left out" in quick
+    assert "(../README.md#results)" in quick
 
 
 def test_design_choices_are_the_same_bullets():
@@ -52,5 +94,6 @@ def test_design_choices_are_the_same_bullets():
     assert readme == bullets(QUICK.replace("## 4. Choices and why", "## Choices"), "Choices")
 
 
-def test_no_reproduce_block_while_nothing_is_measured():
+def test_no_reproduce_block_because_the_rows_are_private():
     assert "Reproduce" not in README
+    assert "cannot be repeated from here" in flat_results()

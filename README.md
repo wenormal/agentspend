@@ -163,7 +163,7 @@ One-page summary: [docs/QUICKTEACH.md](docs/QUICKTEACH.md).
 ## Limits
 
 - Prices are list prices, so discounts, batch, fast mode, regional prices and per-search fees are not in the total.
-- The reader for one more maker's responses shows a call marked as batch, another service tier, fast mode or US region as unpriced.
+- The reader for one more maker's responses, named in the maker table, shows a call marked as batch, another service tier, fast mode or US region as unpriced.
 - A budget check holds nothing back, so two agents that ask at once can both hear yes.
 - Caps are per month, not per session.
 - No log tailing, streaming logs or agent session files.

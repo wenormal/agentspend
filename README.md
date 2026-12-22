@@ -17,46 +17,19 @@ Phase 2 of 4. Version v0.2.0. Early release: the parts listed under Works now ar
 
 ## Results
 
-Measured 2026-12-22 UTC on commit 1b86600.
-
 | Measured | Result | Set |
 |---|---|---|
 | Job totals | 1,942 of 2,041 costs equal (95.1%) | recorded agent jobs, private log |
 | Message by message | 53 of 54 costs equal (98.1%) | 863 recorded messages, private |
 | 1,000,000-record ingest and report time | Not yet measured, planned for v0.3.0 | None yet |
 
-Job totals: the token totals of 2,041 finished jobs were priced with this
-code and compared with the cost the agent runner reported, to 0.000001 USD.
-Of the 99 that differ, 98 were reported higher and 1 lower, and the cause
-is not known. The log holds 7,396 finished jobs from 2026-10-11 to
-2026-12-22 (UTC), and 5,355 were left out:
+Measured 2026-12-22 UTC on commit 2a17163.
 
-- 2,807 name several models or none.
-- 1,721 used a model with no price row.
-- 682 used a model whose price depends on the length of each prompt, while the log has one total per job.
-- 115 were resumed sessions, none of which matched.
-- 30 are not marked as fresh or resumed.
-
-With the 115 resumed sessions counted as misses it is 1,942 of 2,156
-(90.1%). The log does not split cache writes, so this check took every one
-as a one-hour write. The report prices a write with no split at the
-five-minute price and says how many there are, so its total for the same
-log would be lower.
-
-Message by message: recorded response messages were read with
-`agentspend ingest` and the response reader. The priced messages of each job
-were added up and compared with the cost reported for that job, to 0.000001
-USD. In one week, 482 of 534 jobs had messages that add up to the job's own
-token totals. From those, 54 jobs were drawn, across five models with at
-most 12 per model: 863 messages, and no line was rejected. Jobs whose
-messages did not add up were left out of the draw, so this does not show
-that a log holds every message. The one miss was reported at 9.5 times the
-price computed here, and the cause is not known. All cache writes were
-one-hour writes, so this does not check the five-minute price.
-
-Both checks compare two calculations. Neither is a check against a bill.
-The rows are private, so these numbers cannot be repeated from here. You can
-run the costs worked out by hand in [tests/test_price.py](tests/test_price.py).
+- Equal means equal to 0.000001 USD, against the cost that the agent runner reported for the job. The cause of the misses is not known.
+- Job totals leaves out 5,355 of 7,396 jobs. With its 115 resumed sessions counted as misses it is 1,942 of 2,156 (90.1%).
+- Message by message covers only jobs whose messages add up to the job's own token totals.
+- Neither is a check against a bill, and the rows are private. The costs worked out by hand in [tests/test_price.py](tests/test_price.py) can be run from here.
+- How each check was done and what it does not show: [docs/checks.md](docs/checks.md).
 
 ## What you see
 
@@ -183,7 +156,7 @@ One-page summary: [docs/QUICKTEACH.md](docs/QUICKTEACH.md).
 - No log tailing, streaming logs or agent session files.
 - No HTML dashboard yet.
 - List prices for one maker only.
-- A rejected line is not counted. The report and the budget check say so when the ingest summary is beside the records file.
+- A rejected line is not counted. The report and the budget check say so when the ingest summary is beside the records file. Without it, a budget check cannot tell whether lines were rejected, and does not say so.
 - Names must match exactly. A budget check allows a name with no cap, unless it differs from a capped name only by case.
 - The rows of a table are rounded so that they add up, so a row can differ by one last digit.
 

@@ -7,71 +7,75 @@ All notable changes are listed here. The format follows
 
 ### Added
 
-- A reader for one more maker's responses, named in the maker table. A call
-  marked as batch, another service tier, fast mode or US region shows as
-  unpriced.
+- A reader for one more maker's responses, named in the maker table.
+- A call marked as batch, another service tier, fast mode or US region shows
+  as unpriced.
 - List prices for that maker, each row with its source and date.
-- A price and a record field for one-hour cache writes. The report counts the
-  records whose cache writes have no split and are priced at the five-minute
-  price.
+- A price and a record field for one-hour cache writes.
+- The report counts the records whose cache writes have no split and are
+  priced at the five-minute price.
 - A price by prompt length.
-- Monthly budgets, `agentspend budget check` and a ledger in Python that adds
-  records to a records file and checks a budget over it. The check says cannot
-  decide when a missing price or a missing cache write split could change the
-  answer.
-- Pages in docs on budgets and input formats. The record format page covers the
-  new fields and prices.
+- Monthly budgets and `agentspend budget check`.
+- A budget check says cannot decide when a missing price or a missing cache
+  write split could change the answer.
+- A ledger in Python that adds records to a records file and checks a budget
+  over it.
+- Pages in docs on budgets and input formats.
+- The record format page covers the new fields and prices.
+- [docs/checks.md](docs/checks.md), on how the costs were checked and what the
+  checks do not show.
 
 ### Changed
 
 - PyYAML 6.0.5 or newer is required, because 6.0.2 has a known
   denial-of-service bug (CVE-2026-142207).
 - Every amount in a table has the same number of decimals.
-- The ingest summary is named after its records file:
-  `records.ingest-summary.json` for `records.jsonl`. With one name for a whole
-  folder, the report could show the counts of another records file. v0.1.1 has
-  this too.
-- Every error of `ingest` has exit code 2. A run that keeps no record is now
-  an error; in v0.1.1 it looked fine.
+- The ingest summary is named after its records file, as in
+  `records.ingest-summary.json`. v0.1.1 used one name per folder, so a report
+  could show the counts of another records file.
+- Every error of `ingest` has exit code 2.
+- An `ingest` run that keeps no record is now an error. In v0.1.1 it looked
+  fine.
 - A token count given as text must be plain digits.
-- `metadata` that is not an object, and an `agent`, `project`, `task_id` or
-  `session_id` in it that is not text, are rejected. v0.1.1 used another name
-  without saying so.
+- `metadata` that is not an object is rejected.
+- An `agent`, `project`, `task_id` or `session_id` in `metadata` that is not
+  text is rejected. v0.1.1 used another name without saying so.
 - When `report` cannot read a line of a records file, its error gives an ingest
   command that writes a clean copy under an unused name.
-- Amounts have at most 12 digits before the point, prices and caps at most 12
-  decimals, and a token count is at most 1,000,000,000,000,000.
+- Amounts have at most 12 digits before the point.
+- Prices and caps have at most 12 decimals.
+- A token count is at most 1,000,000,000,000,000.
 - A line with a key that stands twice in one object is rejected.
 - Top-level fields of a `jsonl` line that the record format does not have are
   counted in the ingest output and summary.
 
 ### Fixed
 
-- A very large token count could end a command in an internal error. v0.1.1 has
-  this too.
+All of these are in v0.1.1 too.
+
+- A very large token count could end a command in an internal error.
 - Records files that differ only in their ending, such as `records.json` and
-  `records.jsonl`, shared side files, so a run could replace the counts of the
-  other. v0.1.1 has this too.
+  `records.jsonl`, shared side files, so one run could replace the counts of
+  the other. Ingest now refuses that.
 - The rows of a table could add up to a cent less or more than its total. The
-  demo in v0.1.1 did: 81.99 under a total of 82.00. They now add up.
+  demo showed 81.99 under a total of 82.00. They now add up.
 - At ingest a record dated before its model's first price row was not counted
-  as unpriced. v0.1.1 has this too.
+  as unpriced.
 - Writing the output over the input lost records. Ingest now refuses to write
-  over its input or into the input folder. v0.1.1 has this too.
-- One odd line could stop the run and leave part of a records file. The line is
-  now rejected, and the files of ingest are written whole or not at all. v0.1.1
-  has this too.
-- A price given twice in one row was read as the last one, and an unknown key
-  was ignored. Such a price file is now refused. v0.1.1 has this too.
+  over its input or into the input folder.
+- One odd line could stop the run. Such a line is now rejected.
+- A stopped run could leave part of a records file. The files of ingest are now
+  written whole or not at all.
+- A price given twice in one row was read as the last one. Such a price file is
+  now refused.
+- An unknown key in a price row was ignored. Such a price file is now refused.
 - The total spend line did not say that rejected lines were left out of it. It
-  now says incomplete. v0.1.1 has this too.
+  now says incomplete.
 - The next command that the demo printed showed no spend. It now names the
-  demo's price file, shows the demo's total and may take two lines. v0.1.1 has
-  this too.
-- A line break in an agent or model name could add lines to the report. v0.1.1
-  has this too.
+  demo's price file and shows the demo's total.
+- A line break in an agent or model name could add lines to the report.
 - The report wrote "their cost" for one record and "tasks" for one fully priced
-  task. v0.1.1 has this too.
+  task.
 
 ## [0.1.1] - 2026-12-21
 

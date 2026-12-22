@@ -343,7 +343,7 @@ def _cap_row(row: tuple, currency: str, current: bool) -> str:
     # A yes shows the higher spend. The tables count the lower price.
     if answer.allowed and answer.spent_high != answer.spent:
         out.append('<p class="muted why">Counts cache writes with no split at the '
-                   "one-hour price, so it is higher than in the tables.</p>")
+                   "one-hour price; the tables use the five-minute price.</p>")
     if answer.others:
         note = budget.others_note(answer, lambda t: f'"{_name(t)}"')
         out.append(f'<p class="muted others">{note}</p>')
@@ -589,8 +589,9 @@ def _prices(s: report.Summary, prices_name: str) -> str:
     return _section("prices", title, _box(title, table, "tall"))
 
 
-def _footer(s: report.Summary) -> str:
+def _footer(s: report.Summary, shows_caps: bool) -> str:
     lines = [f"Report by agentspend {__version__}.", "All times are UTC."]
+    names = "This file holds the agent, project and task names from the ledger."
     if s.records:
         lines += [
             "Costs are worked out from recorded tokens and the prices above. "
@@ -598,8 +599,10 @@ def _footer(s: report.Summary) -> str:
             "Cache hit rate is cache read divided by input, cache read and cache "
             "write tokens.",
             *([report.SYNTHETIC_NOTE] if s.all_synthetic else []),
-            "This file holds the agent, project and task names from the ledger.",
+            names,
         ]
+    elif shows_caps:
+        lines.append(names)
     return "<footer>\n" + "".join(f"<p>{line}</p>\n" for line in lines) + "</footer>\n"
 
 
@@ -668,6 +671,7 @@ def render_html(
         )
     body.append("<main>\n")
     now = budget.month_of(as_of)
+    shows_caps = False
     if not s.ledger_records:
         body.append(
             "<p>No records in this ledger yet. Totals are unknown, not zero.</p>\n"
@@ -681,8 +685,10 @@ def render_html(
             f"{report.ledger_holds(s)}.</p>\n"
         )
         if budgets_given:
+            caps = _caps(collected)
+            shows_caps = bool(caps)
             body.append(_budgets(
-                s, _caps(collected), collected.last_month, budgets_given, now
+                s, caps, collected.last_month, budgets_given, now
             ))
     else:
         month = collected.last_month
@@ -701,7 +707,7 @@ def render_html(
             _prices(s, prices_name),
         ]
     body.append("</main>\n")
-    body.append(_footer(s))
+    body.append(_footer(s, shows_caps))
     return (
         "<!doctype html>\n"
         '<html lang="en">\n<head>\n'

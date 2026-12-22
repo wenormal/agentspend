@@ -404,6 +404,9 @@ def _put_files(files: Sequence[tuple[Path, bytes]]) -> None:
                 handle.write(data)
         for temp, target in staged:
             os.replace(temp, target)
+    except OSError as exc:
+        # The error of the system names the temporary file, not this one.
+        raise CliError(f"cannot write {target}: {exc.strerror or exc}") from None
     finally:
         for temp, _ in staged:
             with contextlib.suppress(OSError):

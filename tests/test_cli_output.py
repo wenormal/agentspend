@@ -514,6 +514,19 @@ def test_demo_into_a_missing_empty_used_or_own_folder(tmp_path, capsys, small_de
     assert (used / "notes.txt").read_text() == "other\n"
 
 
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0,
+                    reason="needs a folder that cannot be written")
+def test_demo_names_the_file_it_cannot_write(tmp_path, capsys, small_demo, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    out = tmp_path / "ro"
+    out.mkdir(mode=0o500)
+    assert cli.main(["demo", "--out", "ro"]) == 2
+    said = capsys.readouterr()
+    assert said.out == "" and said.err == (
+        "agentspend: error: cannot write ro/records.jsonl: Permission denied\n")
+    assert not list(out.iterdir())
+
+
 def test_demo_summary_may_differ_in_its_paths_only(tmp_path, capsys, small_demo):
     assert cli.main(["demo", "--out", str(tmp_path)]) == 0
     said = capsys.readouterr().out

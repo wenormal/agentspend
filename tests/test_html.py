@@ -605,6 +605,9 @@ def test_budgets_stand_on_a_page_of_an_empty_period(tmp_path):
     assert text.index("No records from 2026-12-01") < text.index('<section id="budgets"')
     assert "Budgets, 2026-12</h2>" in text and text.count('<li class="cap">') == 4
     assert 'id="budgets"' not in page(tmp_path, *period, budgets=False)
+    names = "<p>This file holds the agent, project and task names from the ledger.</p>"
+    assert names in text
+    assert names not in page(tmp_path, *period, budgets=False)
 
 
 @pytest.mark.parametrize("as_of,month", [
@@ -645,7 +648,7 @@ def test_newest_record_of_period_and_ledger(tmp_path, given):
 
 def test_the_cap_row_says_when_it_counts_the_higher_price(tmp_path):
     line = ('<p class="muted why">Counts cache writes with no split at the one-hour '
-            "price, so it is higher than in the tables.</p>")
+            "price; the tables use the five-minute price.</p>")
     split = record(1, model="m-split", cache_write_tokens=1000)
     write(tmp_path, [split], {("agent", "planner"): "100"})
     assert page(tmp_path).count(line) == 1

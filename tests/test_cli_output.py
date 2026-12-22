@@ -173,3 +173,139 @@ def test_unknown_format_error_line(capsys, tmp_path):
     assert code == 2
     assert capsys.readouterr().err == (
         'agentspend: error: unknown format "xml". Choose jsonl, openai or claude.\n')
+
+
+# ---------------------------------------------------------------- budget check
+
+BUDGETS = 'currency: USD\nbudgets:\n  - agent: planner\n    monthly_cap: "50.00"\n'
+# One input token of demo-large costs 0.000001.
+UNIT_PRICES = (
+    "currency: USD\nmodels:\n  - model: demo-large\n    maker: demo\n"
+    '    effective_from: "2026-01-01"\n    input_per_m: "1"\n'
+    '    output_per_m: "1"\n    cache_read_per_m: "1"\n'
+    '    cache_write_per_m: "1"\n    source_url: https://example.com/prices\n'
+    '    checked: "2026-12-01"\n'
+)
+
+
+def budget_line(tokens, model="demo-large"):
+    from agentspend.types import Record
+
+    return Record(
+        call_id=None, ts="2026-12-05T12:00:00Z", agent="planner",
+        project="docs-site", task_id="t1", session_id=None, maker="demo",
+        model=model, input_tokens=tokens, output_tokens=0, cache_read_tokens=None,
+        cache_write_tokens=None, reported_cost=None).to_json_line() + "\n"
+
+
+@pytest.fixture
+def spend(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "budgets.yaml").write_text(BUDGETS)
+    (tmp_path / "prices.yaml").write_text(UNIT_PRICES)
+
+    def ask(lines, *extra, who=("--agent", "planner")):
+        (tmp_path / "records.jsonl").write_text("".join(lines))
+        code = cli.main(["budget", "check", "records.jsonl", *who,
+                         "--prices", "prices.yaml", "--month", "2026-12", *extra])
+        out = capsys.readouterr()
+        return code, out.out, out.err
+
+    return ask
+
+
+def warning(used):
+    return f"agentspend: warning: planner has used {used}% of its cap for 2026-12\n"
+
+
+def test_budget_allowed_with_an_estimate(spend):
+    assert spend([budget_line(41_200_000)], "--estimate", "0.05") == (
+        0, "allowed: planner, 2026-12\n"
+           "spent 41.20 of 50.00 USD, this call 0.05, left after it 8.75\n",
+        warning("82.4"))
+
+
+def test_budget_allowed_with_no_estimate(spend):
+    assert spend([budget_line(41_200_000)]) == (
+        0, "allowed: planner, 2026-12\nspent 41.20 of 50.00 USD, left 8.80\n",
+        warning("82.4"))
+
+
+def test_budget_warning_starts_at_80_percent(spend):
+    assert spend([budget_line(39_999_999)])[2] == ""
+    assert spend([budget_line(40_000_000)])[2] == warning("80.0")
+
+
+def test_budget_cap_reached(spend):
+    assert spend([budget_line(50_000_000)]) == (
+        1, "refused: planner, 2026-12\nspent 50.00 of 50.00 USD. The cap is reached.\n",
+        warning("100.0"))
+
+
+def test_budget_would_reach_the_cap(spend):
+    assert spend([budget_line(49_980_000)], "--estimate", "0.05") == (
+        1, "refused: planner, 2026-12\n"
+           "spent 49.98 of 50.00 USD, this call 0.05. It would reach the cap.\n",
+        warning("99.9"))
+
+
+def test_budget_no_cap(spend):
+    assert spend([], who=("--project", "other")) == (
+        0, "allowed: other, 2026-12\nno cap is set for other\n", "")
+
+
+def error(message):
+    return 2, "", f"agentspend: error: {message}\n"
+
+
+def test_budget_cannot_decide(spend):
+    assert spend([budget_line(1, "demo-x")] * 3) == error(
+        "cannot decide: 3 records of planner in 2026-12 have no price (demo-x). "
+        "Add a price row.")
+
+
+def test_budget_bad_line_cannot_decide(spend):
+    code, out, err = spend(["nope\n"])
+    assert code == 2 and out == "" and err.count("\n") == 1
+    assert err.startswith("agentspend: error: cannot decide: records.jsonl: line 1 ")
+
+
+def test_budget_file_errors(spend, tmp_path):
+    assert spend([], "--budgets", "none.yaml") == error(
+        "budgets file not found: none.yaml")
+    (tmp_path / "budgets.yaml").unlink()
+    assert spend([]) == error("budgets file not found: budgets.yaml")
+    (tmp_path / "budgets.yaml").write_text("currency: USD\nbudgets: []\nextra: 1\n")
+    assert spend([]) == error("budgets file is not usable: unknown key: extra")
+    (tmp_path / "budgets.yaml").write_text("currency: EUR\nbudgets: []\n")
+    assert spend([]) == error(
+        "budgets are in EUR and prices in USD. Use one currency.")
+
+
+def test_budget_ledger_not_found(spend, capsys):
+    assert cli.main(["budget", "check", "gone.jsonl", "--agent", "planner"]) == 2
+    out = capsys.readouterr()
+    assert (out.out, out.err) == ("", "agentspend: error: ledger not found: gone.jsonl\n")
+
+
+@pytest.mark.parametrize("bad", ["-1", "abc", "NaN", ""])
+def test_budget_bad_estimate(spend, bad):
+    assert spend([], "--estimate", bad) == error("--estimate must be zero or more")
+
+
+@pytest.mark.parametrize("who", [
+    (), ("--agent", "a", "--project", "p"), ("--agent", ""),
+])
+def test_budget_usage_errors(spend, who):
+    code, out, err = spend([], who=who)
+    assert code == 2 and out == "" and err.startswith("agentspend: error: ")
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("boom"), BrokenPipeError()])
+def test_budget_internal_error_exits_2(spend, monkeypatch, failure):
+    def fail(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(cli.budget, "load_budgets", fail)
+    code, out, _ = spend([])
+    assert code == 2 and out == ""

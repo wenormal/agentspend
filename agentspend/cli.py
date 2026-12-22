@@ -52,7 +52,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     i = sub.add_parser("ingest", help="read usage files into a records file")
     i.add_argument("input", help="a file or a folder of usage files")
-    i.add_argument("--format", required=True, help="jsonl or openai")
+    i.add_argument("--format", required=True, help="jsonl, openai or claude")
     i.add_argument("-o", "--out", required=True, metavar="records.jsonl",
                    help="records file to write")
     i.add_argument("--prices", metavar="PATH", help="price file (default: packaged)")
@@ -107,7 +107,7 @@ def _read_ingest_summary(records_path: Path) -> dict | None:
 
 def _cmd_ingest(args: argparse.Namespace) -> int:
     if args.format not in ADAPTERS:
-        raise CliError(f'unknown format "{args.format}". Choose jsonl or openai.')
+        raise CliError(f'unknown format "{args.format}". Choose jsonl, openai or claude.')
     if not Path(args.input).exists():
         raise CliError(f"input not found: {args.input}")
     table, _ = _load_prices(args.prices)

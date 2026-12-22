@@ -28,6 +28,12 @@ All notable changes are listed here. The format follows
 - A token count given as text must be plain digits. A `metadata` agent or
   project that is not text, and an empty `service_tier`, `speed` or
   `inference_geo`, are rejected.
+- `metadata` that is not an object, and a `task_id` or `session_id` in it that
+  is not text, are rejected.
+- A price file with a repeated key or an unknown key is refused, with exit
+  code 2.
+- The total spend line says incomplete when ingest rejected lines.
+- The demo's next command names the demo's price file and may take two lines.
 
 ### Fixed
 
@@ -43,6 +49,12 @@ All notable changes are listed here. The format follows
 - A run that wrote no record looked fine. v0.1.1 has this too.
 - A record added to a file with no line end at its end joined the line
   before it.
+- A price given twice in one row was read as the last one, and a key that was
+  not known was ignored. v0.1.1 has this too.
+- The total spend line did not say that rejected lines were left out of it.
+  v0.1.1 has this too.
+- The demo in v0.1.1 printed a next command that showed no spend. It now shows
+  the demo's total.
 
 ## [0.1.1] - 2026-12-21
 

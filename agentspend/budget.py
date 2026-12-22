@@ -327,6 +327,6 @@ def check(
     else:
         allowed, reason = True, _room(spent_high, cap, estimate, prices.currency)
     return Verdict(
-        allowed, name, month, spent, spent_high, cap, estimate, unpriced, reason,
+        allowed, name, month, spent, spent_high, cap, estimate, unpriced, one_line(reason),
         tuple(sorted(others.items())),
     )

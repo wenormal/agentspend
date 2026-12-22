@@ -47,6 +47,10 @@ with `Z`.
 
 Money is `Decimal`, never float. In JSON it is a string.
 
+The rows of a table are rounded so that they add up to the total, so a row can
+differ by one last digit from its own rounding, and two equal costs can print
+one digit apart.
+
 ## Price file
 
 `agentspend/prices.yaml` is the default price table. Rates are per million
@@ -80,6 +84,9 @@ models:
     source_url: https://example.com/pricing
     checked: "2026-12-01"
 ```
+
+A repeated key anywhere in the file, an unknown key at the top and an unknown
+key in a row are refused: the file is not used.
 
 Two keys are optional.
 

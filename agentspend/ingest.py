@@ -19,8 +19,8 @@ import stat
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Mapping
 
-from agentspend.fmt import one_line
 from agentspend.adapters import ADAPTERS, BadRecord
+from agentspend.fmt import one_line
 from agentspend.price import PriceTable
 from agentspend.types import (
     IngestResult, LedgerError, PriceError, Record, RejectedLine,

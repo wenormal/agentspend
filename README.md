@@ -78,6 +78,7 @@ agentspend report records.jsonl --by model --prices prices.yaml
 ```
 
 Use `--format openai` for OpenAI-compatible response bodies.
+The input formats, with an example line each: [docs/setup-formats.md](docs/setup-formats.md).
 
 ## Coming next
 

@@ -36,7 +36,15 @@ class Ledger:
         return LedgerError(str(self.path), reason)
 
     def record(self, rec: Record) -> None:
-        """Append one record as one line, in a single write."""
+        """Append one record as one line, in a single write.
+
+        A last line with no line end is closed first, so records never join.
+        Writers at once: each appends its whole line in one write to a file
+        opened for appending, which a local disk keeps apart. If two see the
+        same open last line, a blank line is left, and readers skip it. A
+        network disk may not keep writes apart. ingest replaces its output
+        file, so a record appended to that file while ingest runs is lost.
+        """
         try:
             line = rec.to_json_line()
             # A line that cannot be read back would block every later check.
@@ -45,8 +53,12 @@ class Ledger:
         except (ValueError, TypeError) as exc:
             raise self._error(f"record not written: {exc}") from None
         try:
-            fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+            fd = os.open(self.path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
             try:
+                if os.fstat(fd).st_size:
+                    os.lseek(fd, -1, os.SEEK_END)
+                    if os.read(fd, 1) != b"\n":
+                        data = b"\n" + data
                 written = os.write(fd, data)
             finally:
                 os.close(fd)

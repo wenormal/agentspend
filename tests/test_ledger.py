@@ -139,3 +139,12 @@ def test_an_uncertain_cache_write_price_raises(tmp_path):
         cache_write_tokens=100_000, reported_cost=None))
     with pytest.raises(LedgerError, match="which cache write price applies"):
         book.check_budget(agent="writer", month="2026-12")
+
+
+def test_record_after_a_line_with_no_end_starts_a_new_line(tmp_path):
+    path = tmp_path / "records.jsonl"
+    path.write_text(rec().to_json_line())
+    ledger(path).record(rec())
+    ledger(path).record(rec())
+    assert len(path.read_text().splitlines()) == 3
+    assert len(list(read_records(path))) == 3

@@ -60,6 +60,7 @@ The banner `Data may be out of date` shows when the newest record is more than
 - The tables by agent, project and model show 8 rows, then one row, Other.
   With more names, a long table follows. It holds 200 rows, then Other.
 - The task table shows 10 tasks, then Other.
+
 The Other rows keep the rest, so the totals still add up.
 
 ## Offline and repeatable

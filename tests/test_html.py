@@ -11,7 +11,7 @@ from random import Random
 import pytest
 
 from agentspend import cli, fmt, ingest, report
-from agentspend.html import render_html
+from agentspend.html import _axis, render_html
 from agentspend.price import load_prices
 from agentspend.types import Record
 
@@ -214,6 +214,13 @@ def test_figures_and_statuses_match_the_terminal(tmp_path, capsys):
                 assert f"All {groups:,} {by}s" not in tables
         for caption, by, limit in wanted:
             want = terminal_rows(records, by, prices, limit)
+            if by == "day":
+                want = [[day, spend, n] for day, spend, _, n in want]
+                days = report.summarize(records, "day", prices=prices).groups
+                counts = [g.unpriced_records for g in days]
+                if any(counts):
+                    for row, n in zip(want, [*counts, sum(counts)]):
+                        row.append(f"{n:,}")
             assert tables[caption][1:] == want, (i, caption)
         models = report.summarize(records, "model", prices=prices).groups
         assert [(row[0], row[2]) for row in tables["Cache hit rate by model"][1:]] == [
@@ -328,7 +335,7 @@ def test_long_periods_and_share_notes(tmp_path):
     text = page(tmp_path)
     assert "The chart shows the last 92 days." in text
     assert text.count('<div class="d') == 92
-    assert "1 of 94 records has no price" in text
+    assert '<span class="note">1 with no price</span>' in text
     write(tmp_path, records[:92])
     assert "last 92 days" not in page(tmp_path)
 
@@ -350,7 +357,7 @@ def test_records_with_no_task_id(tmp_path):
         budgets_given=False,
     )
     assert "1 record has no task id and is not listed." in text
-    assert ", set with --as-of" not in text
+    assert "set with" not in text
 
 
 def summary(folder, **more):
@@ -484,3 +491,91 @@ def test_default_name_is_the_day_of_the_report(tmp_path, monkeypatch, capsys):
         "Wrote agentspend-2026-12-31.html (1 record, 2026-10-01 to 2026-10-01 UTC).\n"
     )
     assert (tmp_path / "agentspend-2026-12-31.html").is_file()
+
+
+def test_day_table_columns(tmp_path):
+    write(tmp_path, [record(1, model="m-new"), record(2),
+                     record(3, START + timedelta(days=1))])
+    text = page(tmp_path)
+    assert Tables(text).tables["Spend of each day"] == [
+        ["Day", "Spend (USD)", "Records", "No price"],
+        ["2026-10-01", "0.0045", "2", "1"],
+        ["2026-10-02", "0.0045", "1", "0"],
+        ["Total", "0.0090", "3", "1"],
+    ]
+    days = text.split('<div class="x tall days"')[1].split("</table>")[0]
+    assert 'class="note"' not in days and "Share" not in days
+    write(tmp_path, [record(1)])
+    assert "No price" not in page(tmp_path)
+
+
+@pytest.mark.parametrize("top, high, half", [
+    ("2.5", "2.50", "1.25"), ("1E+4", "10,000", "5,000"),
+    ("0.5", "0.50", "0.25"), ("1", "1.0", "0.5"), ("0.001", "0.0010", "0.0005"),
+])
+def test_axis_labels(top, high, half):
+    assert _axis(Decimal(top)) == (high, half)
+
+
+def test_a_chart_with_no_text_and_no_chart_at_all(tmp_path):
+    write(tmp_path, [record(1, model="m-new"), record(2, START + timedelta(days=1))])
+    chart = page(tmp_path).split('<div class="plot">')[1].split('<div class="xl">')[0]
+    assert "<span" not in chart and 'class="d noprice" title=' in chart
+    write(tmp_path, [record(1, model="m-new")])
+    text = page(tmp_path)
+    assert "<p>No day has a price.</p>" in text and 'class="chart"' not in text
+    assert "Spend of each day" in Tables(text).tables
+
+
+def test_header_parts_and_newest_record(tmp_path):
+    write(tmp_path, [record(1), record(2, START + timedelta(days=40))])
+    header = page(tmp_path, "--until", "2026-10-05").split("</header>")[0]
+    parts = re.findall(r'<span class="nb">(.*?)</span>', header)
+    assert parts == [
+        "2026-10-01 to 2026-10-05 (UTC)", "1 record", "amounts in USD",
+        "Report time 2026-12-31 00:00 UTC", "set with <code>--as-of</code>",
+        "Newest record 2026-11-10 00:00 UTC",
+    ]
+
+
+@pytest.mark.parametrize("more, said", [
+    (["--until", "2026-10-30"], True), (["--until", "2026-10-31"], False),
+    (["--since", "2026-10-01"], False), (["--since", "2026-10-02"], True),
+])
+def test_a_period_that_cuts_the_month(tmp_path, more, said):
+    write(tmp_path, [record(1, START + timedelta(days=4))],
+          {("agent", "planner"): "1"})
+    assert ("Spend of the whole month." in page(tmp_path, *more)) is said
+
+
+def test_card_order_footer_and_price_dates(tmp_path):
+    write(tmp_path, [record(1)])
+    text = page(tmp_path)
+    assert re.findall(r'<div class="card"><p class="muted">(.*?)</p>', text) == [
+        "Total spend", "Budgets", "Cost per task", "Cache hit rate"]
+    assert '<td><span class="nb">2026-01-01</span></td>' in text
+    for text in (page(tmp_path, "--since", "2026-12-01"),
+                 (write(tmp_path, []), page(tmp_path))[1]):
+        footer = text.split("<footer>")[1].split("</footer>")[0]
+        assert footer.count("<p>") == 2 and "All times are UTC." in footer
+
+
+def test_layout_rules(tmp_path):
+    write(tmp_path, [])
+    style = page(tmp_path).split("<style>")[1].split("</style>")[0]
+    narrow = style.split("@media (max-width:719.98px){")[1].split("\n}")[0]
+    for scope, rules in ((".three ", style), ("", narrow)):
+        for rule in (
+            f"{scope}th,{scope}td{{padding:4px}}",
+            f"{scope}th:first-child,{scope}td:first-child{{padding-left:0}}",
+            f"{scope}th:last-child,{scope}td:last-child{{padding-right:0}}",
+            f"{scope}tbody th{{min-width:6.5em}}",
+        ):
+            assert rule in rules
+    wide = style.split("@media (min-width:720px){")[1].split("\n}")[0]
+    assert ("grid-template-columns:minmax(0,14em) minmax(64px,1fr) "
+            "minmax(0,20em) minmax(0,15em)") in wide
+    assert ".cap .used{text-align:right;font-variant-numeric:tabular-nums}" in wide
+    assert ".cap .why,.cap .others{grid-column:1/-1" in wide
+    assert ".tall{max-height:24rem" in style and ".days{max-height:15rem}" in style
+    assert "padding:12px;margin:16px 0}" in style

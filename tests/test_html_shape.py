@@ -76,7 +76,7 @@ def test_shape(tmp_path):
             assert table["caption"]
             assert table["scopes"] and set(table["scopes"]) <= {"col", "row"}
         assert shape.policy == POLICY
-        for box in re.findall(r'<div class="x(?: tall)?"[^>]*>', text):
+        for box in re.findall(r'<div class="x(?: [a-z ]+)?"[^>]*>', text):
             assert 'tabindex="0"' in box and 'role="region"' in box
             assert "aria-label=" in box
 

@@ -7,7 +7,8 @@ line, escaped and kept apart from the text around it.
 
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta, timezone
+from calendar import monthrange
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from html import escape
 from typing import Mapping
@@ -18,7 +19,8 @@ from agentspend.money import exact
 
 CHART_DAYS = 92
 TOP_ROWS, ALL_ROWS, TASK_ROWS = 8, 200, 10
-_DOT = " · "
+# No break before the dot, so that a new line never starts with it.
+_DOT = "\u00a0· "
 
 _ICON = (
     "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' "
@@ -53,11 +55,12 @@ bdi{overflow-wrap:anywhere}
 code,pre,.src{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:14px}
 pre{white-space:pre-wrap;overflow-wrap:anywhere}
 .muted,.note,footer{color:var(--muted)}
-.note{display:block;font-size:14px;font-weight:400}
+.note{display:block;font-size:14px;font-weight:400;white-space:nowrap}
+.nb{white-space:nowrap}
 .tag{display:inline-block;border:1px solid var(--line);border-radius:8px;
 padding:4px 8px;margin:0 8px 8px 0;font-size:14px}
 .banner{border:1px solid var(--warn);color:var(--warn);border-radius:8px;
-padding:12px;margin:16px 0 0}
+padding:12px;margin:16px 0}
 .cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;
 margin-top:16px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:8px;
@@ -89,11 +92,11 @@ justify-content:flex-end;align-items:center}
 .d.none i{height:2px;background:var(--grey);border-radius:0}
 .d.noprice i{height:12px;border-radius:0;
 background:repeating-linear-gradient(45deg,var(--grey) 0 2px,var(--ground) 2px 4px)}
-.d span{font-size:14px;line-height:1;color:var(--muted);margin-bottom:2px}
 .xl{grid-column:2;display:flex;justify-content:space-between;flex-wrap:wrap;
 gap:4px;max-width:max(var(--w),18em);font-size:14px;color:var(--muted)}
 .x{overflow-x:auto;margin-bottom:12px}
 .tall{max-height:24rem;overflow:auto}
+.days{max-height:15rem}
 table{border-collapse:collapse;width:100%}
 th,td{border-bottom:1px solid var(--line);padding:4px 8px;text-align:left;
 vertical-align:top;font-weight:400}
@@ -106,10 +109,28 @@ caption{text-align:left;font-size:14px;color:var(--muted);padding:4px 0}
 clip-path:inset(50%);white-space:nowrap}
 .three{display:grid;grid-template-columns:minmax(0,1fr);column-gap:24px}
 .checks{padding-left:16px}
+.three th,.three td{padding:4px}
+.three th:first-child,.three td:first-child{padding-left:0}
+.three th:last-child,.three td:last-child{padding-right:0}
+.three tbody th{min-width:6.5em}
+.three .note{font-size:12px}
+@media (max-width:719.98px){
+th,td{padding:4px}
+th:first-child,td:first-child{padding-left:0}
+th:last-child,td:last-child{padding-right:0}
+tbody th{min-width:6.5em}
+.note{font-size:12px}
+}
 @media (min-width:720px){
 .cards{grid-template-columns:repeat(4,minmax(0,1fr))}
 .card .fig{font-size:32px}
 .plot{gap:2px}
+.cap{display:grid;column-gap:12px;align-items:baseline;
+grid-template-columns:minmax(0,14em) minmax(64px,1fr) minmax(0,20em) minmax(0,15em)}
+.cap p{margin:0}
+.cap .track{align-self:center;margin:0}
+.cap .used{text-align:right;font-variant-numeric:tabular-nums}
+.cap .why,.cap .others{grid-column:1/-1;margin-top:4px}
 }
 @media (min-width:1000px){.three{grid-template-columns:repeat(3,minmax(0,1fr))}}
 """
@@ -144,6 +165,11 @@ def _records(n: int) -> str:
     return fmt.plural(n, "record", "records")
 
 
+def _parts(parts: list) -> str:
+    """A header line that breaks only between its parts."""
+    return _DOT.join(f'<span class="nb">{part}</span>' for part in parts)
+
+
 def _track(percent: str) -> str:
     """A bar. percent is the figure shown beside it, such as 12.5%."""
     return (f'<div class="track" aria-hidden="true">'
@@ -176,9 +202,9 @@ def _table(
             f"<thead><tr>{head}</tr></thead>\n<tbody>\n{body}</tbody></table>")
 
 
-def _box(label: str, table: str, tall: bool = False) -> str:
+def _box(label: str, table: str, more: str = "") -> str:
     """A box in which a wide or long table scrolls by itself."""
-    cls = "x tall" if tall else "x"
+    cls = f"x {more}" if more else "x"
     return (f'<div class="{cls}" tabindex="0" role="region" '
             f'aria-label="{label}">\n{table}\n</div>')
 
@@ -195,13 +221,28 @@ def _spend_table(
         if bars and amount != fmt.NA and share != fmt.NA:
             first += _track(share.replace("&lt;", ""))
         if group.spend is not None and group.unpriced_records:
-            n = group.unpriced_records
-            first += (f'<span class="note">{n:,} of {_records(group.records)} '
-                      f'{"has" if n == 1 else "have"} no price</span>')
+            first += (f'<span class="note">{group.unpriced_records:,} '
+                      "with no price</span>")
         body.append([first, amount, share, count])
     body.append([escape(cell) for cell in total])
     heads = [s.by.capitalize(), f"Spend ({_text(s.currency)})", "Share", "Records"]
-    return _box(caption, _table(caption, heads, body, shown=shown, total=True), tall)
+    table = _table(caption, heads, body, shown=shown, total=True)
+    return _box(caption, table, "tall" if tall else "")
+
+
+def _day_table(s: report.Summary) -> str:
+    """The days that have records, with a count of those with no price."""
+    title = "Spend of each day"
+    groups, rows, total = report.table_cells(s, None)
+    body = [[_name(key), escape(amount), count] for key, amount, _, count in rows]
+    body.append([escape(total[0]), escape(total[1]), total[3]])
+    heads = ["Day", f"Spend ({_text(s.currency)})", "Records"]
+    counts = [group.unpriced_records for group in groups]
+    if any(counts):
+        heads.append("No price")
+        for row, n in zip(body, [*counts, sum(counts)]):
+            row.append(f"{n:,}")
+    return _box(title, _table(title, heads, body, total=True), "tall days")
 
 
 # ---------------------------------------------------------------- the parts
@@ -259,7 +300,7 @@ def _cards(s: report.Summary, rejected: int, caps: list, month: str) -> str:
         "Cost per task", _money(s.cost_per_task, s.currency),
         report.cost_per_task_note(s),
     )
-    return f'<div class="cards">\n{total}{cache}{budgets}{task}</div>\n'
+    return f'<div class="cards">\n{total}{budgets}{task}{cache}</div>\n'
 
 
 _STATUS = (
@@ -294,6 +335,15 @@ def _cap_row(row: tuple, currency: str) -> str:
     return "\n".join(out) + "</li>\n"
 
 
+def _cuts_month(s: report.Summary, month: str) -> bool:
+    """True when the period leaves out days of the month."""
+    year, number = (int(part) for part in month.split("-"))
+    first = date(year, number, 1)
+    last = date(year, number, monthrange(year, number)[1])
+    return ((s.since is not None and s.since > first)
+            or (s.until is not None and s.until < last))
+
+
 def _budgets(
     s: report.Summary, caps: list, month: str, budgets_given: bool
 ) -> str:
@@ -304,7 +354,7 @@ def _budgets(
         body = "<p>The budgets file sets no cap.</p>"
     else:
         body = ""
-        if s.since is not None and s.since > datetime.strptime(month, "%Y-%m").date():
+        if _cuts_month(s, month):
             body = '<p class="muted">Spend of the whole month.</p>\n'
         rows = "".join(_cap_row(row, s.currency) for row in caps)
         body += f'<ul class="caps">\n{rows}</ul>'
@@ -324,7 +374,17 @@ def _top(highest: Decimal) -> Decimal:
 
 
 @exact
+def _axis(top: Decimal) -> tuple[str, str]:
+    """The top and half labels, both with the decimals that the half needs."""
+    half = top / 2
+    places = max(0, -half.normalize().as_tuple().exponent)
+    return f"{top:,.{places}f}", f"{half:,.{places}f}"
+
+
+@exact
 def _chart(s: report.Summary) -> str:
+    if s.total is None:
+        return "<p>No day has a price.</p>"
     start, end = report.period(s)
     cut = (end - start).days + 1 > CHART_DAYS
     if cut:
@@ -349,7 +409,7 @@ def _chart(s: report.Summary) -> str:
             unpriced = True
             bars.append(
                 f'<div class="d noprice" title="{day}: {fmt.NA}, '
-                f'{_records(group.records)}"><span>{fmt.NA}</span><i></i></div>'
+                f'{_records(group.records)}"><i></i></div>'
             )
             continue
         height = (group.spend * 100 / top).quantize(Decimal("0.01"))
@@ -363,8 +423,8 @@ def _chart(s: report.Summary) -> str:
     if best:
         label += f"Highest day {best}: {cells[best][1]} {currency}."
     else:
-        label += "No day has a price."
-    high, half = (escape(fmt.format_number(v)) for v in (top, top / 2))
+        label += "No day shown has a price."
+    high, half = _axis(top)
     ticks = dict.fromkeys((days[0], days[(len(days) - 1) // 2], days[-1]))
     out = [
         f"<p>Amounts in {currency}.</p>",
@@ -491,7 +551,7 @@ def _prices(s: report.Summary, prices_name: str) -> str:
         if tiers:
             tier = ["any" if row.prompt_over is None else f"{row.prompt_over:,}"]
         rows.append([
-            _name(row.model), since, *tier, *rates, f"{used:,}",
+            _name(row.model), f'<span class="nb">{since}</span>', *tier, *rates, f"{used:,}",
             row.checked.isoformat(), f'<span class="src">{_name(row.source_url)}</span>',
         ])
     heads = [
@@ -502,20 +562,20 @@ def _prices(s: report.Summary, prices_name: str) -> str:
     caption = (f"From {_name(prices_name)}, {_text(s.currency)} "
                "per 1,000,000 tokens")
     table = _table(caption, heads, rows, left=(0, 1, len(heads) - 1), shown=True)
-    return _section("prices", title, _box(title, table, tall=True))
+    return _section("prices", title, _box(title, table, "tall"))
 
 
-def _footer(synthetic: bool) -> str:
-    lines = [
-        f"Report by agentspend {__version__}.",
-        "All times are UTC.",
-        "Costs are worked out from recorded tokens and the prices above. "
-        "They are not bills.",
-        "Cache hit rate is cache read divided by input, cache read and cache "
-        "write tokens.",
-        *([report.SYNTHETIC_NOTE] if synthetic else []),
-        "This file holds the agent, project and task names from the ledger.",
-    ]
+def _footer(s: report.Summary) -> str:
+    lines = [f"Report by agentspend {__version__}.", "All times are UTC."]
+    if s.records:
+        lines += [
+            "Costs are worked out from recorded tokens and the prices above. "
+            "They are not bills.",
+            "Cache hit rate is cache read divided by input, cache read and cache "
+            "write tokens.",
+            *([report.SYNTHETIC_NOTE] if s.all_synthetic else []),
+            "This file holds the agent, project and task names from the ledger.",
+        ]
     return "<footer>\n" + "".join(f"<p>{line}</p>\n" for line in lines) + "</footer>\n"
 
 
@@ -542,21 +602,20 @@ def render_html(
     rejected = report.rejected_lines(ingest)
     header = ["<header>", "<h1>Agent spend</h1>"]
     title = "Agent spend, no records"
-    span = "no records"
+    span = ["no records"]
     if s.ledger_records:
         start, end = report.period(s)
         count = _records(s.records) if s.records else "no records"
-        span = f"{start} to {end} (UTC){_DOT}{count}"
+        span = [f"{start} to {end} (UTC)", count]
         if s.records:
             title = f"Agent spend, {start} to {end}"
-    header.append(f"<p>{span}{_DOT}amounts in {_text(s.currency)}</p>")
-    when = f"Report time {_utc(as_of)}"
+    header.append(f"<p>{_parts([*span, f'amounts in {_text(s.currency)}'])}</p>")
+    when = [f"Report time {_utc(as_of)}"]
     if as_of_given:
-        when += ", set with --as-of"
-    newest = s.last_ts or s.ledger_last
-    if newest is not None:
-        when += f"{_DOT}Newest record {_utc(newest)}"
-    header.append(f'<p class="muted">{when}</p>')
+        when.append("set with <code>--as-of</code>")
+    if s.ledger_last is not None:
+        when.append(f"Newest record {_utc(s.ledger_last)}")
+    header.append(f'<p class="muted">{_parts(when)}</p>')
     if s.records:
         tags = []
         if s.all_synthetic:
@@ -598,11 +657,10 @@ def render_html(
         month = collected.last_month
         caps = _caps(collected)
         days = collected.summary("day")
-        day_table = _spend_table(days, "Spend of each day", None, tall=True)
         body += [
             _cards(s, rejected, caps, month),
             _budgets(s, caps, month, budgets_given),
-            _section("by-day", "Spend by day", f"{_chart(days)}\n{day_table}"),
+            _section("by-day", "Spend by day", f"{_chart(days)}\n{_day_table(days)}"),
             '<div class="three">\n',
             *(_breakdown(collected.summary(by)) for by in ("agent", "project", "model")),
             "</div>\n",
@@ -612,7 +670,7 @@ def render_html(
             _prices(s, prices_name),
         ]
     body.append("</main>\n")
-    body.append(_footer(s.all_synthetic))
+    body.append(_footer(s))
     return (
         "<!doctype html>\n"
         '<html lang="en">\n<head>\n'

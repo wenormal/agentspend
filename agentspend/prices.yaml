@@ -1,6 +1,78 @@
-# Price table for agentspend. Rates are per million tokens, written as strings.
-# Add a row for each model you use: see docs/record-format.md for an example row.
-# This file ships with no list prices, so every real model is reported as
-# unpriced and the total says incomplete. Nothing is ever priced at 0.
+# List prices per million tokens, read by hand from the page in source_url.
+# Each date is the day the model came out or the day a price changed, from
+# https://platform.claude.com/docs/en/release-notes/overview
+# Discounts, batch, fast mode, regional prices and per-search fees are not in
+# here. Add rows for other models: see docs/record-format.md.
 currency: USD
-models: []
+models:
+  - model: claude-opus-5-5
+    maker: claude
+    effective_from: "2026-09-22T00:00:00Z"
+    input_per_m: "4"
+    output_per_m: "20"
+    cache_read_per_m: "0.20"
+    cache_write_per_m: "5"
+    cache_write_1h_per_m: "8"
+    source_url: https://platform.claude.com/docs/en/about-claude/pricing
+    checked: "2026-12-21"
+  - model: claude-sonnet-5-5
+    maker: claude
+    effective_from: "2026-09-28T00:00:00Z"
+    input_per_m: "2"
+    output_per_m: "10"
+    cache_read_per_m: "0.20"
+    cache_write_per_m: "2.50"
+    cache_write_1h_per_m: "4"
+    source_url: https://platform.claude.com/docs/en/about-claude/pricing
+    checked: "2026-12-21"
+  - model: claude-sonnet-5-5
+    maker: claude
+    effective_from: "2026-10-07T00:00:00Z"
+    input_per_m: "2"
+    output_per_m: "10"
+    cache_read_per_m: "0.10"
+    cache_write_per_m: "2.50"
+    cache_write_1h_per_m: "4"
+    source_url: https://platform.claude.com/docs/en/about-claude/pricing
+    checked: "2026-12-21"
+  - model: claude-haiku-5-5
+    maker: claude
+    effective_from: "2026-10-07T00:00:00Z"
+    input_per_m: "0.10"
+    output_per_m: "0.50"
+    cache_read_per_m: "0.01"
+    cache_write_per_m: "0.125"
+    cache_write_1h_per_m: "0.20"
+    source_url: https://platform.claude.com/docs/en/about-claude/pricing
+    checked: "2026-12-21"
+  - model: claude-haiku-5-5
+    maker: claude
+    effective_from: "2026-10-07T00:00:00Z"
+    prompt_over: 100000
+    input_per_m: "0.50"
+    output_per_m: "2.50"
+    cache_read_per_m: "0.05"
+    cache_write_per_m: "0.625"
+    cache_write_1h_per_m: "1"
+    source_url: https://platform.claude.com/docs/en/about-claude/pricing
+    checked: "2026-12-21"
+  - model: claude-opus-5-6
+    maker: claude
+    effective_from: "2026-12-21T00:00:00Z"
+    input_per_m: "4"
+    output_per_m: "20"
+    cache_read_per_m: "0.20"
+    cache_write_per_m: "5"
+    cache_write_1h_per_m: "8"
+    source_url: https://platform.claude.com/docs/en/about-claude/pricing
+    checked: "2026-12-21"
+  - model: claude-sonnet-5-6
+    maker: claude
+    effective_from: "2026-12-21T00:00:00Z"
+    input_per_m: "2"
+    output_per_m: "10"
+    cache_read_per_m: "0.10"
+    cache_write_per_m: "2.50"
+    cache_write_1h_per_m: "4"
+    source_url: https://platform.claude.com/docs/en/about-claude/pricing
+    checked: "2026-12-21"

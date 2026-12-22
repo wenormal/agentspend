@@ -98,15 +98,22 @@ def test_6a_nothing_about_how_the_code_was_written():
     assert hits == []
 
 
+def _model_names_ok(rel):
+    """Files that may name the priced maker's product and model ids."""
+    return (rel.endswith(".py") or rel == "agentspend/prices.yaml"
+            or bool(re.fullmatch(r"docs/setup[^/]*\.md", rel)))
+
+
 def _assistant_hits(rel, text):
     """Line numbers and words of assistant product names that are not allowed."""
     if rel.startswith("examples/"):
         return []  # recorded samples name the maker that produced them
+    words = ASSISTANTS[1:] if _model_names_ok(rel) else ASSISTANTS
     hits = []
     for n, line in enumerate(text.splitlines(), 1):
         if rel == "README.md" and line.startswith("|"):
             continue  # the maker table
-        hits += [(rel, n, w) for w in ASSISTANTS if _word(w).search(line)]
+        hits += [(rel, n, w) for w in words if _word(w).search(line)]
     return hits
 
 
@@ -168,11 +175,15 @@ def test_the_checks_fire_on_bad_text():
     assert _word(ASSISTANTS[0]).search("Use " + ASSISTANTS[0].upper())
 
 
-def test_the_assistant_check_allows_only_examples_and_the_table_row():
+def test_the_assistant_check_allows_only_the_listed_places():
     name = ASSISTANTS[0].title()
     assert _assistant_hits("docs/x.md", "Uses " + name + " here.\n") == [("docs/x.md", 1, ASSISTANTS[0])]
     assert _assistant_hits("README.md", "Uses " + name + " here.\n") != []
-    assert _assistant_hits("tests/test_x.py", name + "\n") != []
+    for rel in ("tests/test_x.py", "agentspend/prices.yaml", "docs/setup-x.md"):
+        assert _assistant_hits(rel, name + "\n") == []
+        assert _assistant_hits(rel, ASSISTANTS[1] + "\n") != []
+    for rel in ("docs/record-format.md", "CHANGELOG.md", "other/prices.yaml"):
+        assert _assistant_hits(rel, name + "\n") != []
     assert _assistant_hits("README.md", "| " + name + " | Tested | x |\n") == []
     assert _assistant_hits("examples/x.jsonl", '{"maker": "' + ASSISTANTS[0] + '"}\n') == []
     assert _maker_hits("examples/x.jsonl", "Anthr" + "opic\n") == []

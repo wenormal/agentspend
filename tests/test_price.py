@@ -45,9 +45,8 @@ def test_currency_default_usd():
     assert load_prices(DATA / "prices_no_currency.yaml").currency == "USD"
 
 
-def test_bundled_table_prices_nothing():
+def test_model_not_in_the_packaged_file_is_error():
     table = load_prices(default_prices_path())
-    assert table.rows == []
     for model in ("model-x", "demo-large", "other-model"):
         with pytest.raises(PriceError):
             table.cost(rec(CHANGE, model=model))
@@ -77,7 +76,7 @@ def test_cost_is_decimal():
 
 def test_checked_is_latest_date():
     assert load_prices(DATA / "prices_change.yaml").checked == date(2026, 12, 5)
-    assert load_prices(default_prices_path()).checked is None
+    assert load_prices(default_prices_path()).checked == date(2026, 12, 21)
 
 
 def test_bad_file_names_the_file():

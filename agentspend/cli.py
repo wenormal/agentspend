@@ -1,8 +1,11 @@
-"""Command line: ingest, report, demo.
+"""Command line: ingest, report, demo, budget check.
 
 Results go to stdout. Errors and warnings go to stderr, each line starting
 ``agentspend:``. Exit codes: 0 ok, 1 a check failed or an internal error,
 2 usage or configuration error.
+
+``budget check`` differs: 0 allowed, 1 refused, 2 cannot decide, a usage
+error or an internal error. See docs/budgets.md.
 """
 
 from __future__ import annotations
@@ -12,18 +15,23 @@ import importlib.resources
 import json
 import sys
 from datetime import date
+from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 from typing import Sequence
 
-from agentspend import __version__, report
+from agentspend import __version__, budget, report
 from agentspend.adapters import ADAPTERS
 from agentspend.ingest import SUMMARY_NAME, ingest, read_records, summary_lines
+from agentspend.ledger import Ledger
 from agentspend.price import PriceFileError, PriceTable, load_prices
 from agentspend.synth import DEMO_PRICES, generate
 from agentspend.types import LedgerError, RejectedLine
 
 EXIT_OK, EXIT_CHECK, EXIT_USAGE = 0, 1, 2
+EXIT_REFUSED = 1
 DEMO_CALLS = 4000
+_WARN_FROM = Decimal("0.8")
+_DEFAULT_BUDGETS_NAME = "budgets.yaml"
 _DEFAULT_PRICES_NAME = "prices.yaml"
 
 
@@ -69,6 +77,20 @@ def _build_parser() -> argparse.ArgumentParser:
     d = sub.add_parser("demo", help="write synthetic data and print its report")
     d.add_argument("--out", default="agentspend-demo", metavar="DIR",
                    help="folder to write (default: agentspend-demo)")
+
+    b = sub.add_parser("budget", help="check a monthly spend cap")
+    bsub = b.add_subparsers(dest="budget_command", metavar="command", required=True)
+    c = bsub.add_parser("check", help="may an agent or project spend a little more")
+    c.add_argument("records", help="a records file")
+    who = c.add_mutually_exclusive_group(required=True)
+    who.add_argument("--agent", metavar="NAME")
+    who.add_argument("--project", metavar="NAME")
+    c.add_argument("--estimate", default="0", metavar="N",
+                   help="expected cost of the next call (default: 0)")
+    c.add_argument("--budgets", default=_DEFAULT_BUDGETS_NAME, metavar="PATH",
+                   help="budgets file (default: budgets.yaml)")
+    c.add_argument("--prices", metavar="PATH", help="price file (default: packaged)")
+    c.add_argument("--month", metavar="YYYY-MM", help="UTC month (default: this one)")
     return p
 
 
@@ -193,10 +215,58 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_budget(args: argparse.Namespace) -> int:
+    for flag in ("agent", "project"):
+        if getattr(args, flag) == "":
+            raise CliError(f"--{flag} needs a name")
+    try:
+        estimate = budget.parse_estimate(args.estimate)
+    except ValueError:
+        raise CliError("--estimate must be zero or more") from None
+    try:
+        month = budget.parse_month(args.month)
+    except ValueError as exc:
+        raise CliError(str(exc)) from None
+    if not Path(args.budgets).is_file():
+        raise CliError(f"budgets file not found: {args.budgets}")
+    try:
+        budgets = budget.load_budgets(args.budgets)
+    except budget.BudgetFileError as exc:
+        raise CliError(f"budgets file is not usable: {exc.reason}") from None
+    path = Path(args.records)
+    if not path.is_file():
+        raise CliError(f"ledger not found: {args.records}")
+    table, _ = _load_prices(args.prices)
+    try:
+        answer = Ledger(path, table, budgets).verdict(
+            agent=args.agent, project=args.project, estimate=estimate, month=month
+        )
+    except budget.CurrencyError as exc:
+        raise CliError(str(exc)) from None
+    except LedgerError as exc:
+        raise CliError(
+            budget.one_line(f"cannot decide: {path.name}: {exc.reason}")
+        ) from None
+    if answer.allowed is None:
+        raise CliError(f"cannot decide: {answer.reason}")
+    word = "allowed" if answer.allowed else "refused"
+    name = budget.one_line(answer.name)
+    print(f"{word}: {name}, {answer.month}\n{answer.reason}")
+    if answer.cap is not None and answer.spent >= answer.cap * _WARN_FROM:
+        used = (answer.spent * 100 / answer.cap).quantize(
+            Decimal("0.1"), rounding=ROUND_DOWN
+        )
+        print(f"agentspend: warning: {name} has used {used}% of its cap "
+              f"for {answer.month}", file=sys.stderr)
+    return EXIT_OK if answer.allowed else EXIT_REFUSED
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    args = None
     try:
         args = _build_parser().parse_args(argv)
-        handler = {"ingest": _cmd_ingest, "report": _cmd_report, "demo": _cmd_demo}
+        handler = {"ingest": _cmd_ingest, "report": _cmd_report, "demo": _cmd_demo,
+                   "budget": _cmd_budget}
         return handler[args.command](args)
     except SystemExit as exc:  # argparse: --help, --version, usage errors
         return exc.code if isinstance(exc.code, int) else EXIT_USAGE
@@ -204,8 +274,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"agentspend: error: {exc}", file=sys.stderr)
         return exc.code
     except BrokenPipeError:
-        return EXIT_OK
+        # A lost answer to a budget check must not read as allowed.
+        return EXIT_USAGE if getattr(args, "command", None) == "budget" else EXIT_OK
     except Exception as exc:  # last resort: one line, never a stack trace
         print(f"agentspend: error: internal error: {type(exc).__name__}: {exc}",
               file=sys.stderr)
-        return EXIT_CHECK
+        # For a budget check 1 means refused, and a crash is not a decision.
+        return EXIT_USAGE if getattr(args, "command", None) == "budget" else EXIT_CHECK

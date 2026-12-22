@@ -201,7 +201,9 @@ def _print_report(
     show_table: bool = True,
 ) -> None:
     try:
-        records = list(read_records(records_path))
+        summary = report.summarize(
+            read_records(records_path), by, since, until, table
+        )
     except RejectedLine as exc:
         raise CliError(
             f"{records_path.name} is not a clean records file "
@@ -210,7 +212,6 @@ def _print_report(
         )
     except LedgerError as exc:
         raise CliError(f"cannot read ledger: {exc}. Check the file.")
-    summary = report.summarize(records, by, since, until, table)
     lines = report.render(
         summary,
         ledger_name=records_path.name,

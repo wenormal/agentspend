@@ -1,21 +1,22 @@
 """Summarize priced records and render the terminal report.
 
-``summarize`` does the arithmetic and returns a ``Summary``; ``render`` turns a
-Summary into the lines printed by ``agentspend report``. A record whose model
+``collect`` goes over the records once and does the arithmetic for every
+breakdown; ``summarize`` asks it for one and returns a ``Summary``; ``render``
+turns a Summary into the lines printed by ``agentspend report``. A record whose model
 has no price at its time is counted but never costed: its cost is unknown, and
 every total that leaves it out says so. Nothing is ever priced at zero.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Iterable, Mapping
+from typing import Iterable, Mapping, NamedTuple
 
-from agentspend import fmt
+from agentspend import budget, fmt
 from agentspend.money import exact
-from agentspend.price import PriceTable
+from agentspend.price import PriceRow, PriceTable
 from agentspend.types import PriceError, Record
 
 BY_KEYS = ("agent", "project", "model", "day", "task")
@@ -23,14 +24,38 @@ DEFAULT_LIMIT = 20
 SYNTHETIC_NOTE = "Every record in this report is synthetic demo data."
 
 
+def _hit_rate(cache_read: int | None, cache_input: int | None) -> Decimal | None:
+    return Decimal(cache_read) / Decimal(cache_input) if cache_input else None
+
+
 @dataclass
 class Group:
-    """One row of a by-table. spend is None when no record in it has a price."""
+    """One row of a by-table. spend is None when no record in it has a price.
+
+    cache_read and cache_input are the cache read tokens and the input, cache
+    read and cache write tokens of the records that report a cache field. They
+    are None when no record of the group reports one.
+    """
 
     key: str
     spend: Decimal | None
     records: int
     unpriced_records: int = 0
+    cache_read: int | None = None
+    cache_input: int | None = None
+
+    @property
+    @exact
+    def cache_hit_rate(self) -> Decimal | None:
+        """cache_read / cache_input, or None with no tokens to divide by."""
+        return _hit_rate(self.cache_read, self.cache_input)
+
+
+class PriceUse(NamedTuple):
+    """A row of the price table and the number of records it priced."""
+
+    row: PriceRow
+    records: int
 
 
 @dataclass
@@ -58,6 +83,8 @@ class Summary:
     all_synthetic: bool
     cache_writes_unsplit: int
     groups: list[Group] = field(default_factory=list)
+    days_with_records: int = 0
+    price_rows: list[PriceUse] = field(default_factory=list)
 
 
 def _group_key(rec: Record, by: str) -> str:
@@ -68,26 +95,132 @@ def _group_key(rec: Record, by: str) -> str:
     return getattr(rec, by)
 
 
+def _ordered(by: str, groups: Iterable[Group]) -> list[Group]:
+    if by == "day":
+        return sorted(groups, key=lambda g: g.key)
+    if by == "model":
+        return sorted(
+            groups,
+            key=lambda g: (g.spend is not None, -(g.spend or 0), -g.records, g.key),
+        )
+    return sorted(groups, key=lambda g: (g.spend is None, -(g.spend or 0), g.key))
+
+
+def _use_order(use: PriceUse) -> tuple[str, datetime, int]:
+    over = use.row.prompt_over
+    return use.row.model, use.row.effective_from, -1 if over is None else over
+
+
+class Collected:
+    """What one pass over the records found. It holds no record.
+
+    last_month is the UTC month, as YYYY-MM, of the last day of the period:
+    until, else the newest record. It is None when there is neither.
+    """
+
+    def __init__(
+        self,
+        totals: Summary,
+        groups: Mapping[str, list[Group]],
+        no_task_records: int,
+        budgets: budget.Budgets | None,
+        sums: Mapping[tuple[str, str, str], budget.Sums],
+        last_month: str | None,
+    ) -> None:
+        self._totals = totals
+        self._groups = groups
+        self._no_task_records = no_task_records
+        self._budgets = budgets
+        self._sums = sums
+        self.last_month = last_month
+
+    def summary(self, by: str) -> Summary:
+        """The Summary by one of the breakdowns that were asked for."""
+        if by not in self._groups:
+            raise ValueError(f"the records were not collected by {by}")
+        return replace(
+            self._totals,
+            by=by,
+            groups=list(self._groups[by]),
+            unpriced=dict(self._totals.unpriced),
+            price_rows=list(self._totals.price_rows),
+            # Only the task table leaves records out.
+            no_task_records=self._no_task_records if by == "task" else 0,
+        )
+
+    def caps(self, month: str) -> list[budget.Verdict]:
+        """One Verdict per cap for the whole month and an estimate of zero.
+
+        They are in the order of the budgets file and are those budget.check
+        gives. With no budgets the list is empty.
+        """
+        if self._budgets is None:
+            return []
+        month = budget.parse_month(month)
+        return [
+            self._sums.get((kind, name, month), budget.Sums()).verdict(
+                name, month, cap, Decimal(0), self._budgets.currency
+            )
+            for (kind, name), cap in self._budgets.caps.items()
+        ]
+
+
+def _capped_names(budgets: budget.Budgets) -> dict[str, dict[str, list[str]]]:
+    """kind -> name in one case -> the names with a cap that read so."""
+    names: dict[str, dict[str, list[str]]] = {"agent": {}, "project": {}}
+    for kind, name in budgets.caps:
+        if not name:
+            raise ValueError(f"{kind} must be a name")
+        if name != name.strip():
+            raise ValueError(budget.blank_name(kind, name))
+        names[kind].setdefault(name.casefold(), []).append(name)
+    return names
+
+
 @exact
-def summarize(
+def collect(
     records: Iterable[Record],
-    by: str,
+    prices: PriceTable | None,
     since: date | None = None,
     until: date | None = None,
-    prices: PriceTable | None = None,
-) -> Summary:
-    """Price records and group them.
+    by: Iterable[str] = BY_KEYS,
+    budgets: budget.Budgets | None = None,
+) -> Collected:
+    """Price records and add them up, going over them once.
 
-    by is one of agent, project, model, day, task. since and until are
-    inclusive UTC dates; days are UTC days. Cache hit rate is cache read /
-    (input + cache read + cache write) over the records that report a cache
-    field. Cost per task is the mean over tasks in which every record is priced.
+    by names the breakdowns, each one of agent, project, model, day, task.
+    since and until are inclusive UTC dates; days are UTC days. Cache hit rate
+    is cache read / (input + cache read + cache write) over the records that
+    report a cache field. Cost per task is the mean over tasks in which every
+    record is priced. With budgets, the spend against each cap is that of the
+    whole month, also where since or until cuts into it.
+
+    What is kept grows with the tasks, days, names, price rows and capped
+    months, not with the number of records.
     """
-    if by not in BY_KEYS:
-        raise ValueError(f"by must be one of {', '.join(BY_KEYS)}")
-    ledger_n = 0
-    ledger_first = ledger_last = None
-    kept: list[Record] = []
+    tables: dict[str, dict[str, Group]] = {}
+    for key in by:
+        if key not in BY_KEYS:
+            raise ValueError(f"by must be one of {', '.join(BY_KEYS)}")
+        tables[key] = {}
+    capped: dict[str, dict[str, list[str]]] = {}
+    if budgets is not None:
+        if prices is None:
+            raise ValueError("budgets need prices")
+        budget.same_currency(budgets, prices)
+        capped = _capped_names(budgets)
+
+    sums: dict[tuple[str, str, str], budget.Sums] = {}
+    ledger_n = kept = priced_n = 0
+    ledger_first = ledger_last = first_ts = last_ts = None
+    total = Decimal(0)
+    unpriced: dict[str, int] = {}
+    used: dict[int, list] = {}  # id of a price row -> [row, records]
+    tasks: dict[str, list] = {}  # task id -> [every record priced, cost]
+    days: set[date] = set()
+    cache_num = cache_den = 0
+    missing = no_task = unsplit = 0
+    synthetic = True
     for rec in records:
         ledger_n += 1
         if ledger_first is None or rec.ts < ledger_first:
@@ -95,98 +228,127 @@ def summarize(
         if ledger_last is None or rec.ts > ledger_last:
             ledger_last = rec.ts
         day = rec.ts.astimezone(timezone.utc).date()
-        if since is not None and day < since:
-            continue
-        if until is not None and day > until:
-            continue
-        kept.append(rec)
-
-    total = Decimal(0)
-    priced_n = 0
-    unpriced: dict[str, int] = {}
-    spend: dict[str, Decimal | None] = {}
-    counts: dict[str, int] = {}
-    unpriced_by_group: dict[str, int] = {}
-    task_state: dict[str, bool] = {}  # task id -> every record so far priced
-    task_cost: dict[str, Decimal] = {}
-    cache_num = cache_den = 0
-    missing = no_task = unsplit = 0
-    for rec in kept:
-        cost: Decimal | None = None
-        if prices is not None:
+        inside = (since is None or day >= since) and (until is None or day <= until)
+        matches = [
+            (kind, getattr(rec, kind), name)
+            for kind, names in capped.items()
+            for name in names.get(getattr(rec, kind).strip().casefold(), ())
+        ]
+        counted = any(own == name for _, own, name in matches)
+        quote = None
+        if prices is not None and (inside or counted):
             try:
-                cost = prices.cost(rec)
+                quote = prices.quote(rec)
             except PriceError:
                 pass
-        key = _group_key(rec, by)
-        listed = not (by == "task" and not key)
-        if listed:
-            counts[key] = counts.get(key, 0) + 1
-            spend.setdefault(key, None)
-        else:
-            no_task += 1
-        if cost is None:
-            unpriced[rec.model] = unpriced.get(rec.model, 0) + 1
-            if listed:
-                unpriced_by_group[key] = unpriced_by_group.get(key, 0) + 1
-        else:
-            priced_n += 1
-            total += cost
-            unsplit += prices.unsplit(rec)
-            if listed:
-                spend[key] = (spend[key] or Decimal(0)) + cost
-        if rec.task_id:
-            task_state[rec.task_id] = task_state.get(rec.task_id, True) and cost is not None
-            if cost is not None:
-                task_cost[rec.task_id] = task_cost.get(rec.task_id, Decimal(0)) + cost
+        for kind, own, name in matches:
+            where = (kind, name, budget.month_of(rec.ts))
+            month_sums = sums.get(where)
+            if month_sums is None:
+                month_sums = sums[where] = budget.Sums()
+            if own != name:
+                month_sums.add_other(own)
+            elif quote is None:
+                month_sums.add_unpriced(rec.model)
+            else:
+                month_sums.add(quote.low, quote.high)
+        if not inside:
+            continue
+
+        kept += 1
+        if first_ts is None or rec.ts < first_ts:
+            first_ts = rec.ts
+        if last_ts is None or rec.ts > last_ts:
+            last_ts = rec.ts
+        synthetic = synthetic and rec.synthetic
+        days.add(day)
         if rec.call_id is None:
             missing += 1
+        read = prompt = None
         if rec.cache_read_tokens is not None or rec.cache_write_tokens is not None:
-            cr = rec.cache_read_tokens or 0
-            cw = rec.cache_write_tokens or 0
-            cache_num += cr
-            cache_den += rec.input_tokens + cr + cw
+            read = rec.cache_read_tokens or 0
+            prompt = rec.input_tokens + read + (rec.cache_write_tokens or 0)
+            cache_num += read
+            cache_den += prompt
+        cost: Decimal | None = None
+        if quote is None:
+            unpriced[rec.model] = unpriced.get(rec.model, 0) + 1
+        else:
+            cost = quote.cost
+            priced_n += 1
+            total += cost
+            unsplit += quote.low != quote.high
+            used.setdefault(id(quote.row), [quote.row, 0])[1] += 1
+        if rec.task_id:
+            task = tasks.get(rec.task_id)
+            if task is None:
+                task = tasks[rec.task_id] = [True, Decimal(0)]
+            if cost is None:
+                task[0] = False
+            else:
+                task[1] += cost
+        for by_key, table in tables.items():
+            key = _group_key(rec, by_key)
+            if by_key == "task" and not key:
+                no_task += 1
+                continue
+            group = table.get(key)
+            if group is None:
+                group = table[key] = Group(key, None, 0)
+            group.records += 1
+            if cost is None:
+                group.unpriced_records += 1
+            else:
+                group.spend = (group.spend or Decimal(0)) + cost
+            if prompt is not None:
+                group.cache_read = (group.cache_read or 0) + read
+                group.cache_input = (group.cache_input or 0) + prompt
 
-    full_tasks = [t for t, ok in task_state.items() if ok]
-    cost_per_task = None
-    if full_tasks:
-        cost_per_task = sum((task_cost[t] for t in full_tasks), Decimal(0)) / len(full_tasks)
-
-    groups = [
-        Group(k, spend[k], counts[k], unpriced_by_group.get(k, 0)) for k in counts
-    ]
-    if by == "day":
-        groups.sort(key=lambda g: g.key)
-    elif by == "model":
-        groups.sort(key=lambda g: (g.spend is not None, -(g.spend or 0), -g.records, g.key))
-    else:
-        groups.sort(key=lambda g: (g.spend is None, -(g.spend or 0), g.key))
-
-    return Summary(
-        by=by,
+    full = [spent for every_priced, spent in tasks.values() if every_priced]
+    totals = Summary(
+        by="",
         currency=prices.currency if prices is not None else "USD",
         prices_checked=prices.checked if prices is not None else None,
         since=since,
         until=until,
-        records=len(kept),
+        records=kept,
         ledger_records=ledger_n,
         ledger_first=ledger_first,
         ledger_last=ledger_last,
-        first_ts=min((r.ts for r in kept), default=None),
-        last_ts=max((r.ts for r in kept), default=None),
+        first_ts=first_ts,
+        last_ts=last_ts,
         total=total if priced_n else None,
         unpriced=dict(sorted(unpriced.items(), key=lambda kv: (-kv[1], kv[0]))),
         priced_records=priced_n,
         missing_call_id=missing,
-        cache_hit_rate=(Decimal(cache_num) / Decimal(cache_den)) if cache_den else None,
-        cost_per_task=cost_per_task,
-        tasks_total=len(task_state),
-        tasks_priced=len(full_tasks),
-        no_task_records=no_task,
-        all_synthetic=bool(kept) and all(r.synthetic for r in kept),
+        cache_hit_rate=_hit_rate(cache_num, cache_den),
+        cost_per_task=sum(full, Decimal(0)) / len(full) if full else None,
+        tasks_total=len(tasks),
+        tasks_priced=len(full),
+        no_task_records=0,
+        all_synthetic=bool(kept) and synthetic,
         cache_writes_unsplit=unsplit,
-        groups=groups,
+        days_with_records=len(days),
+        price_rows=sorted((PriceUse(*u) for u in used.values()), key=_use_order),
     )
+    last_month = None
+    if until is not None:
+        last_month = f"{until.year:04d}-{until.month:02d}"
+    elif ledger_last is not None:
+        last_month = budget.month_of(ledger_last)
+    groups = {key: _ordered(key, table.values()) for key, table in tables.items()}
+    return Collected(totals, groups, no_task, budgets, sums, last_month)
+
+
+def summarize(
+    records: Iterable[Record],
+    by: str,
+    since: date | None = None,
+    until: date | None = None,
+    prices: PriceTable | None = None,
+) -> Summary:
+    """The Summary of one breakdown. See collect."""
+    return collect(records, prices, since, until, (by,)).summary(by)
 
 
 # ---------------------------------------------------------------- rendering

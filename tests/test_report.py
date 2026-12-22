@@ -304,3 +304,22 @@ def test_a_summary_that_cannot_be_used_is_said(tmp_path, capsys, key, value):
     assert capsys.readouterr().err == (
         "agentspend: warning: the ingest summary cannot be read: rejected lines "
         "and dropped duplicates are unknown\n")
+
+
+@pytest.mark.parametrize("flags,sentence", [
+    (("--since", "2026-02-20"), "No records from 2026-02-20 on."),
+    (("--until", "2026-01-20"), "No records up to 2026-01-20."),
+    (("--since", "2026-02-20", "--until", "2026-02-21"),
+     "No records from 2026-02-20 to 2026-02-21."),
+])
+def test_report_of_an_open_period_with_no_records(tmp_path, capsys, flags, sentence):
+    path = tmp_path / "records.jsonl"
+    record = Record(
+        call_id="c-1", ts=datetime(2026, 2, 1, tzinfo=timezone.utc), agent="a",
+        project="p", task_id="t", session_id=None, maker="demo", model="m",
+        input_tokens=1, output_tokens=1, cache_read_tokens=None,
+        cache_write_tokens=None, reported_cost=None,
+    )
+    path.write_text(record.to_json_line() + "\n")
+    assert cli.main(["report", str(path), *flags]) == 0
+    assert capsys.readouterr().out.splitlines()[0] == sentence

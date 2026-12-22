@@ -157,6 +157,14 @@ def _name(value: str) -> str:
     return f"<bdi>{_text(value)}</bdi>"
 
 
+def _reason(text: str, currency: str) -> str:
+    """Words of a budget reason. The currency that ends them stands alone."""
+    end = f" {fmt.one_line(currency)}."
+    if not text.endswith(end):
+        return _text(text)
+    return f"{_text(text[:-len(end)])} {_name(currency)}."
+
+
 def _utc(ts: datetime) -> str:
     return ts.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
@@ -206,7 +214,7 @@ def _box(label: str, table: str, more: str = "") -> str:
     """A box in which a wide or long table scrolls by itself."""
     cls = f"x {more}" if more else "x"
     return (f'<div class="{cls}" tabindex="0" role="region" '
-            f'aria-label="{label}">\n{table}\n</div>')
+            f'aria-label="{label}, table">\n{table}\n</div>')
 
 
 def _spend_table(
@@ -225,7 +233,7 @@ def _spend_table(
                       "unpriced</span>")
         body.append([first, amount, share, count])
     body.append([escape(cell) for cell in total])
-    heads = [s.by.capitalize(), f"Spend ({_text(s.currency)})", "Share", "Records"]
+    heads = [s.by.capitalize(), f"Spend ({_name(s.currency)})", "Share", "Records"]
     table = _table(caption, heads, body, shown=shown, total=True)
     return _box(caption, table, "tall" if tall else "")
 
@@ -236,7 +244,7 @@ def _day_table(s: report.Summary) -> str:
     groups, rows, total = report.table_cells(s, None)
     body = [[_name(key), escape(amount), count] for key, amount, _, count in rows]
     body.append([escape(total[0]), escape(total[1]), total[3]])
-    heads = ["Day", f"Spend ({_text(s.currency)})", "Records"]
+    heads = ["Day", f"Spend ({_name(s.currency)})", "Records"]
     counts = [group.unpriced_records for group in groups]
     if any(counts):
         heads.append("No price")
@@ -251,7 +259,7 @@ def _day_table(s: report.Summary) -> str:
 def _money(value: Decimal | None, currency: str) -> str:
     if value is None:
         return fmt.NA
-    return f"{escape(fmt.format_number(value))} <small>{_text(currency)}</small>"
+    return f"{escape(fmt.format_number(value))} <small>{_name(currency)}</small>"
 
 
 def _card(label: str, figure: str, under: str) -> str:
@@ -311,24 +319,31 @@ _STATUS = (
 )
 
 
-def _cap_row(row: tuple, currency: str) -> str:
+def _cap_row(row: tuple, currency: str, current: bool) -> str:
+    """One cap. current is True when its month is that of the report time."""
     rank, percent, kind, answer, spent, cap = row
     cls, word = _STATUS[rank]
+    if cls == "at" and not current:
+        word = "At cap"  # what happens to a call now is not known from this month
     least = "at least " if answer.allowed is None else ""
     width = min(percent, Decimal(100))
     out = [
         f'<li class="cap"><p><b>{_name(answer.name)}</b> '
         f'<span class="muted">{kind}</span></p>',
         _track(f"{width}%"),
-        f'<p class="used">{least}{spent} of {cap} {_text(currency)} ({percent}%)</p>',
+        f'<p class="used">{least}{spent} of {cap} {_name(currency)} ({percent}%)</p>',
         f'<p class="status {cls}">{word}</p>',
     ]
     if answer.allowed is None:
         reason = "".join(
-            _name(text) if is_name else _text(text)
+            _name(text) if is_name else _reason(text, currency)
             for text, is_name in budget.reason_parts(answer)
         )
         out.append(f'<p class="why">{reason}</p>')
+    # A yes shows the higher spend. The tables count the lower price.
+    if answer.allowed and answer.spent_high != answer.spent:
+        out.append('<p class="muted why">Counts cache writes with no split at the '
+                   "one-hour price, so it is higher than in the tables.</p>")
     if answer.others:
         note = budget.others_note(answer, lambda t: f'"{_name(t)}"')
         out.append(f'<p class="muted others">{note}</p>')
@@ -345,8 +360,9 @@ def _cuts_month(s: report.Summary, month: str) -> bool:
 
 
 def _budgets(
-    s: report.Summary, caps: list, month: str, budgets_given: bool
+    s: report.Summary, caps: list, month: str, budgets_given: bool, now: str
 ) -> str:
+    """The section of the caps of month. now is the month of the report time."""
     if not budgets_given:
         body = ("<p>No budgets set. Pass <code>--budgets budgets.yaml</code> "
                 "to show spend against caps.</p>")
@@ -354,9 +370,11 @@ def _budgets(
         body = "<p>The budgets file sets no cap.</p>"
     else:
         body = ""
+        if month != now:
+            body = f"<p>These caps are for {month}. The report time is in {now}.</p>\n"
         if _cuts_month(s, month):
-            body = '<p class="muted">Spend of the whole month.</p>\n'
-        rows = "".join(_cap_row(row, s.currency) for row in caps)
+            body += '<p class="muted">Spend of the whole month.</p>\n'
+        rows = "".join(_cap_row(row, s.currency, month == now) for row in caps)
         body += f'<ul class="caps">\n{rows}</ul>'
     return _section("budgets", f"Budgets, {month}", body)
 
@@ -413,10 +431,12 @@ def _chart(s: report.Summary) -> str:
             )
             continue
         height = (group.spend * 100 / top).quantize(Decimal("0.01"))
-        least = ";min-height:1px" if group.spend else ""
+        held = _records(group.records)
+        if group.unpriced_records:
+            held += f", {group.unpriced_records:,} unpriced"
         bars.append(
-            f'<div class="d" title="{day}: {amount} {currency}, '
-            f'{_records(group.records)}"><i style="height:{height}%{least}"></i></div>'
+            f'<div class="d" title="{day}: {amount} {currency}, {held}">'
+            f'<i style="height:{height}%;min-height:1px"></i></div>'
         )
 
     label = f"Spend by day, {fmt.plural(len(days), 'day', 'days')}. "
@@ -427,7 +447,7 @@ def _chart(s: report.Summary) -> str:
     high, half = _axis(top)
     ticks = dict.fromkeys((days[0], days[(len(days) - 1) // 2], days[-1]))
     out = [
-        f"<p>Amounts in {currency}.</p>",
+        f"<p>Amounts in {_name(s.currency)}.</p>",
         f'<div class="chart" role="img" aria-label="{label}" '
         f'style="--w:{len(days) * 26}px">',
         f'<div class="y"><span>{high}</span><span>{half}</span><span>0</span></div>',
@@ -492,7 +512,9 @@ def _unknown_fields(ingest: Mapping) -> tuple[int, str]:
     return len(unknown), f"Unknown fields: {len(unknown):,} ({parts})"
 
 
-def _checks(s: report.Summary, ingest: Mapping | None, as_of: datetime) -> str:
+def _checks(
+    s: report.Summary, ingest: Mapping | None, as_of: datetime, as_of_given: bool
+) -> str:
     missing = s.missing_call_id
     line = f"Records with no call id: {missing:,}"
     lines = [line + (f" ({report.MISSING_CALL_ID_NOTE})" if missing else "")]
@@ -517,7 +539,9 @@ def _checks(s: report.Summary, ingest: Mapping | None, as_of: datetime) -> str:
         if unknown:
             lines.append(line)
     late = s.ledger_last > as_of
-    if late:
+    if late and as_of_given:
+        lines.append("The ledger has records from after the report time.")
+    elif late:
         lines.append("The newest record is later than the report time. "
                      "Check the clock of its source.")
     clear = not (
@@ -559,7 +583,7 @@ def _prices(s: report.Summary, prices_name: str) -> str:
         "Output", "Cache read", "Cache write", "Cache write 1 hour",
         "Records priced", "Checked", "Source",
     ]
-    caption = (f"From {_name(prices_name)}, {_text(s.currency)} "
+    caption = (f"From {_name(prices_name)}, {_name(s.currency)} "
                "per 1,000,000 tokens")
     table = _table(caption, heads, rows, left=(0, 1, len(heads) - 1), shown=True)
     return _section("prices", title, _box(title, table, "tall"))
@@ -585,7 +609,6 @@ def _footer(s: report.Summary) -> str:
 def render_html(
     collected: report.Collected,
     *,
-    ledger_name: str,
     prices_name: str,
     ingest: Mapping | None,
     as_of: datetime,
@@ -606,15 +629,19 @@ def render_html(
     if s.ledger_records:
         start, end = report.period(s)
         count = _records(s.records) if s.records else "no records"
-        span = [f"{start} to {end} (UTC)", count]
+        days = f"{start} to {end}"
+        if not s.records:
+            days = report.no_records_in_period(s)[0]
+        span = [f"{days} (UTC)", count]
         if s.records:
             title = f"Agent spend, {start} to {end}"
-    header.append(f"<p>{_parts([*span, f'amounts in {_text(s.currency)}'])}</p>")
+    header.append(f"<p>{_parts([*span, f'amounts in {_name(s.currency)}'])}</p>")
     when = [f"Report time {_utc(as_of)}"]
     if as_of_given:
         when.append("set with <code>--as-of</code>")
     if s.ledger_last is not None:
-        when.append(f"Newest record {_utc(s.ledger_last)}")
+        where = "" if s.last_ts == s.ledger_last else " in the ledger"
+        when.append(f"Newest record{where} {_utc(s.ledger_last)}")
     header.append(f'<p class="muted">{_parts(when)}</p>')
     if s.records:
         tags = []
@@ -640,6 +667,7 @@ def render_html(
             f"from {_utc(last)}, more than {days} before this report.</p>\n"
         )
     body.append("<main>\n")
+    now = budget.month_of(as_of)
     if not s.ledger_records:
         body.append(
             "<p>No records in this ledger yet. Totals are unknown, not zero.</p>\n"
@@ -648,25 +676,28 @@ def render_html(
             "</code></pre>\n"
         )
     elif not s.records:
-        start, end = report.period(s)
         body.append(
-            f"<p>No records from {start} to {end}. This ledger holds "
+            f"<p>{report.no_records_in_period(s)[1]} This ledger holds "
             f"{report.ledger_holds(s)}.</p>\n"
         )
+        if budgets_given:
+            body.append(_budgets(
+                s, _caps(collected), collected.last_month, budgets_given, now
+            ))
     else:
         month = collected.last_month
         caps = _caps(collected)
         days = collected.summary("day")
         body += [
             _cards(s, rejected, caps, month),
-            _budgets(s, caps, month, budgets_given),
+            _budgets(s, caps, month, budgets_given, now),
             _section("by-day", "Spend by day", f"{_chart(days)}\n{_day_table(days)}"),
             '<div class="three">\n',
             *(_breakdown(collected.summary(by)) for by in ("agent", "project", "model")),
             "</div>\n",
             _cache(collected.summary("model")),
             _tasks(collected.summary("task")),
-            _checks(s, ingest, as_of),
+            _checks(s, ingest, as_of, as_of_given),
             _prices(s, prices_name),
         ]
     body.append("</main>\n")

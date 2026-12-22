@@ -85,7 +85,7 @@ def test_the_page_doc_has_the_cuts_of_the_code():
         f"The task table shows {html.TASK_ROWS} tasks, then Other.",
     ):
         assert sentence in text
-    assert len(PAGE_DOC.splitlines()) <= 90
+    assert len(PAGE_DOC.splitlines()) <= 110
 
 
 def test_all_pages_say_when_and_on_what_it_was_measured():

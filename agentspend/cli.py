@@ -16,11 +16,14 @@ from __future__ import annotations
 import argparse
 import contextlib
 import importlib.resources
+import json
 import os
 import re
 import shlex
 import signal
+import stat
 import sys
+import tempfile
 import threading
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -32,8 +35,9 @@ from agentspend.adapters import ADAPTERS
 from agentspend.fmt import one_line
 from agentspend.money import exact
 from agentspend.ingest import (
-    OLD_SUMMARY_NAME, IngestError, _own_file, _same, _Staged, in_groups, ingest,
-    read_records, read_summary, summary_lines, summary_path,
+    OLD_SUMMARY_NAME, IngestError, IngestResult, _own_file, _same, _Staged,
+    _temp_beside, in_groups, ingest, read_records, read_summary, summary_lines,
+    summary_path,
 )
 from agentspend.html import render_html
 from agentspend.ledger import Ledger
@@ -300,72 +304,135 @@ _DEMO_PRICES_HEAD = "# Synthetic prices for the demo. Not real list prices."
 _DEMO_BUDGETS_HEAD = "# Synthetic caps for the demo."
 _DEMO_BUDGETS_NAME = "budgets.yaml"
 _DEMO_PAGE_NAME = "dashboard.html"
+_DEMO_RECORDS_NAME = "records.jsonl"
+_DEMO_SUMMARY_NAME = "records.ingest-summary.json"
+_DEMO_REJECTS_NAME = "records.rejects.jsonl"
+_DEMO_SOURCE_NAME = "demo-source.jsonl"
+# Every name the demo writes in its folder, and the path fields of its summary.
+_DEMO_NAMES = (
+    _DEMO_RECORDS_NAME, _DEMO_SUMMARY_NAME, _DEFAULT_PRICES_NAME,
+    _DEMO_BUDGETS_NAME, _DEMO_PAGE_NAME,
+)
+_SUMMARY_PATHS = ("source", "out_path")
 
 
-def _check_demo_folder(out: Path) -> None:
-    """Refuse a folder that has files of these names which are not the demo's.
+def _make_demo(folder: Path) -> tuple[IngestResult, PriceTable, str]:
+    """Write every file of the demo into folder, which is empty."""
+    import yaml
 
-    The first line of the demo's price file tells its folder apart.
+    records_path = folder / _DEMO_RECORDS_NAME
+    raw = folder / _DEMO_SOURCE_NAME
+    prices_path = folder / _DEFAULT_PRICES_NAME
+    caps_path = folder / _DEMO_BUDGETS_NAME
+    prices_path.write_text(
+        _DEMO_PRICES_HEAD + "\n" + yaml.safe_dump(DEMO_PRICES, sort_keys=False),
+        encoding="utf-8",
+    )
+    # One more call than DEMO_CALLS: the generator repeats one call_id,
+    # and ingest drops that duplicate, leaving DEMO_CALLS records.
+    recs = generate(DEMO_CALLS + 1)
+    raw.write_text("".join(r.to_json_line() + "\n" for r in recs), encoding="utf-8")
+    table, name = _load_prices(str(prices_path))
+    result = ingest(raw, "jsonl", records_path, prices=table)
+    caps_path.write_text(
+        _DEMO_BUDGETS_HEAD + "\n" + yaml.safe_dump(DEMO_BUDGETS, sort_keys=False),
+        encoding="utf-8",
+    )
+    _write_page(
+        records_path, folder / _DEMO_PAGE_NAME, table, name,
+        _load_budgets(str(caps_path)), as_of=_as_of(_DEMO_AS_OF), as_of_given=True,
+        stale_after=_days(_STALE_AFTER),
+    )
+    return result, table, name
+
+
+def _summary_bytes(data: dict) -> bytes:
+    """A summary as ingest writes it."""
+    text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    return text.encode("utf-8", "backslashreplace")
+
+
+def _same_but_paths(old: bytes, new: bytes) -> bool:
+    """True when two summaries differ in nothing but their two path fields."""
+    try:
+        was, now = json.loads(old), json.loads(new)
+        if _summary_bytes(was) != old:
+            return False
+        if not all(isinstance(was[key], str) for key in _SUMMARY_PATHS):
+            return False
+        was.update((key, now[key]) for key in _SUMMARY_PATHS)
+        return _summary_bytes(was) == new
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return False
+
+
+def _demo_files(made: Path, out: Path) -> list[tuple[Path, bytes]]:
+    """The files of the demo that out does not have, each with its bytes.
+
+    CliError when something under one of these names is not what the demo
+    writes. A rejects file is never the demo's: its run rejects no line.
     """
-    names = (
-        "records.jsonl", "demo-source.jsonl", _DEFAULT_PRICES_NAME,
-        _DEMO_BUDGETS_NAME, _DEMO_PAGE_NAME,
-    )
-    if not any(os.path.lexists(out / name) for name in names):
-        return
-    prices, head = out / _DEFAULT_PRICES_NAME, _DEMO_PRICES_HEAD.encode()
-    with contextlib.suppress(OSError):
-        if prices.is_file():
-            with open(prices, "rb") as handle:
-                if handle.read(len(head)) == head:
-                    return
-    raise CliError(
-        f"{one_line(str(out))} holds files that are not from the demo. "
-        "Give --out another folder."
-    )
+    missing = []
+    for name in (*_DEMO_NAMES, _DEMO_REJECTS_NAME):
+        target = out / name
+        data = None if name == _DEMO_REJECTS_NAME else (made / name).read_bytes()
+        try:
+            mode = os.lstat(target).st_mode
+        except FileNotFoundError:
+            if data is not None:
+                missing.append((target, data))
+            continue
+        if data is not None and stat.S_ISREG(mode):
+            with open(target, "rb") as handle:
+                old = handle.read(len(data) + 100_000)
+            if old == data or (name == _DEMO_SUMMARY_NAME and _same_but_paths(old, data)):
+                continue
+        raise CliError(
+            f"{target} is not the file this demo writes. Give --out another folder."
+        )
+    return missing
+
+
+def _put_files(files: Sequence[tuple[Path, bytes]]) -> None:
+    """Write each file beside its place, then rename them all."""
+    staged: list[tuple[Path, Path]] = []
+    try:
+        for target, data in files:
+            temp = _temp_beside(target)
+            staged.append((temp, target))
+            with open(temp, "xb") as handle:
+                handle.write(data)
+        for temp, target in staged:
+            os.replace(temp, target)
+    finally:
+        for temp, _ in staged:
+            with contextlib.suppress(OSError):
+                temp.unlink(missing_ok=True)
 
 
 def _cmd_demo(args: argparse.Namespace) -> int:
-    import yaml
-
     out = Path(args.out)
-    records_path = out / "records.jsonl"
-    raw = out / "demo-source.jsonl"
-    caps_path = out / _DEMO_BUDGETS_NAME
-    page_path = out / _DEMO_PAGE_NAME
-    _check_demo_folder(out)
-    try:
-        out.mkdir(parents=True, exist_ok=True)
-        (out / _DEFAULT_PRICES_NAME).write_text(
-            _DEMO_PRICES_HEAD + "\n"
-            + yaml.safe_dump(DEMO_PRICES, sort_keys=False),
-            encoding="utf-8",
-        )
-        # One more call than DEMO_CALLS: the generator repeats one call_id,
-        # and ingest drops that duplicate, leaving DEMO_CALLS records.
-        recs = generate(DEMO_CALLS + 1)
-        raw.write_text("".join(r.to_json_line() + "\n" for r in recs), encoding="utf-8")
-        table, name = _load_prices(str(out / _DEFAULT_PRICES_NAME))
-        result = ingest(raw, "jsonl", records_path, prices=table)
-        caps_path.write_text(
-            _DEMO_BUDGETS_HEAD + "\n"
-            + yaml.safe_dump(DEMO_BUDGETS, sort_keys=False),
-            encoding="utf-8",
-        )
-    except OSError as exc:
-        raise CliError(f"cannot write {exc.filename or out}: {exc.strerror or exc}")
-    finally:
-        raw.unlink(missing_ok=True)
-    _check_out(page_path, records_path, [out / _DEFAULT_PRICES_NAME, caps_path])
-    _write_page(
-        records_path, page_path, table, name, _load_budgets(str(caps_path)),
-        as_of=_as_of(_DEMO_AS_OF), as_of_given=True,
-        stale_after=_days(_STALE_AFTER),
-    )
-    _print_report(records_path, "agent", None, None, None, table, name)
+    records_path = out / _DEMO_RECORDS_NAME
+    with tempfile.TemporaryDirectory(prefix="agentspend-demo-") as temp:
+        made = Path(temp)
+        try:
+            result, table, name = _make_demo(made)
+            summary_file = made / _DEMO_SUMMARY_NAME
+            summary = json.loads(summary_file.read_text(encoding="utf-8"))
+            summary.update(
+                source=str(out / _DEMO_SOURCE_NAME), out_path=str(records_path)
+            )
+            summary_file.write_bytes(_summary_bytes(summary))
+            files = _demo_files(made, out)
+            out.mkdir(parents=True, exist_ok=True)
+            _put_files(files)
+        except OSError as exc:
+            raise CliError(f"cannot write {exc.filename or out}: {exc.strerror or exc}")
+        # From the files just made: those in out read the same.
+        _print_report(made / _DEMO_RECORDS_NAME, "agent", None, None, None, table, name)
     print()
     print(f"Wrote {records_path} ({result.records_written:,} synthetic records).")
-    print(f"Wrote {page_path} (open it in a browser).")
+    print(f"Wrote {out / _DEMO_PAGE_NAME} (open it in a browser).")
     print("\n".join(_next_command(records_path, out / _DEFAULT_PRICES_NAME)))
     return EXIT_OK
 
@@ -410,6 +477,22 @@ def _check_out(out: Path, records: Path, inputs: Sequence[Path]) -> None:
         raise CliError(f"-o names an input or a file of ingest: {out}. Choose another name.")
     if os.path.exists(out) and not os.path.isfile(out):
         raise CliError(f"cannot write {out}: not a plain file")
+    if os.path.exists(out) and not _is_page(out):
+        raise CliError(
+            f"{out} exists and is not a page of agentspend. Choose another name."
+        )
+
+
+def _is_page(path: Path) -> bool:
+    """True for an empty file or a page that this tool wrote."""
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(2000)
+    except OSError as exc:
+        raise CliError(f"cannot write {path}: {exc.strerror or exc}") from None
+    return not head or (
+        head.startswith(b"<!doctype html>") and b"<title>Agent spend" in head
+    )
 
 
 def _write_page(
@@ -427,7 +510,7 @@ def _write_page(
     except budget.CurrencyError as exc:
         raise CliError(str(exc)) from None
     text = render_html(
-        collected, ledger_name=records_path.name, prices_name=prices_name,
+        collected, prices_name=prices_name,
         ingest=read_summary(records_path), as_of=as_of, as_of_given=as_of_given,
         stale_after=stale_after, budgets_given=budgets is not None,
     )
@@ -470,7 +553,10 @@ def _cmd_html(args: argparse.Namespace) -> int:
     held = fmt.plural(s.records, "record", "records")
     if s.ledger_records:
         lo, hi = report.period(s)
-        held += f", {lo.isoformat()} to {hi.isoformat()} UTC"
+        span = f"{lo.isoformat()} to {hi.isoformat()}"
+        if not s.records:
+            span = report.no_records_in_period(s)[0]
+        held += f", {span} UTC"
     print(f"Wrote {one_line(str(out))} ({held}).")
     return EXIT_OK
 

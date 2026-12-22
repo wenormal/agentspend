@@ -474,6 +474,22 @@ def ledger_holds(s: Summary) -> str:
     )
 
 
+def no_records_in_period(s: Summary) -> tuple[str, str]:
+    """The days and the sentence for a period that holds no record of a ledger.
+
+    With one side given, the period is open on the other.
+    """
+    if s.since is not None and s.until is None:
+        span = words = f"from {s.since.isoformat()} on"
+    elif s.until is not None and s.since is None:
+        span = words = f"up to {s.until.isoformat()}"
+    else:
+        lo, hi = period(s)
+        span = f"{lo.isoformat()} to {hi.isoformat()}"
+        words = f"from {span}"
+    return span, f"No records {words}."
+
+
 def _overview(s: Summary, prices_name: str, rejected: int) -> list[str]:
     start, end = period(s)
     lines = ["Agent spend report"]
@@ -646,9 +662,8 @@ def footer_lines(prices_name: str, checked: date | None, synthetic: bool) -> lis
 def _no_records(s: Summary, ledger_name: str) -> list[str]:
     if s.ledger_records == 0:
         return [f"No records in {fmt.one_line(ledger_name)}. Totals are unknown, not zero."]
-    lo, hi = period(s)
     return [
-        f"No records from {lo.isoformat()} to {hi.isoformat()}.",
+        no_records_in_period(s)[1],
         f"The ledger holds {ledger_holds(s)}.",
     ]
 

@@ -165,7 +165,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         description="Time and memory of a large run on synthetic data.",
     )
     parser.add_argument("n", nargs="?", default=str(DEFAULT_N), metavar="N",
-                        help="records, 1000 to 10000000 (default: 100000)")
+                        help="lines, 1000 to 10000000 (default: 100000)")
     parser.add_argument("--folder", metavar="DIR",
                         help="keep the files in this empty folder")
     parser.add_argument("--make-into", help=argparse.SUPPRESS)

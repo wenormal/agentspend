@@ -34,7 +34,7 @@ PRICE_TEXT = (
 START = datetime(2026, 10, 1, tzinfo=timezone.utc)
 AS_OF = "2026-12-31T00:00:00Z"
 CODES = {
-    "At cap: new calls are refused": 1, "Cannot decide": 2,
+    "At cap: new calls are refused": 1, "At cap": 1, "Cannot decide": 2,
     "Near cap": 0, "Under cap": 0,
 }
 
@@ -186,6 +186,7 @@ def cap_rows(text):
         name = re.search(r"<bdi>(.*?)</bdi>", block).group(1)
         word = re.search(r'class="status \w+">(.*?)</p>', block).group(1)
         used = re.search(r'class="used">(.*?)</p>', block).group(1)
+        used = used.replace("<bdi>", "").replace("</bdi>", "")
         rows[name] = (word, used)
     return rows
 
@@ -343,7 +344,7 @@ def test_long_periods_and_share_notes(tmp_path):
 def test_a_total_under_one(tmp_path):
     write(tmp_path, [record(1, input_tokens=1, output_tokens=0)])
     text = page(tmp_path)
-    assert '<p class="fig">&lt;0.0001 <small>USD</small></p>' in text
+    assert '<p class="fig">&lt;0.0001 <small><bdi>USD</bdi></small></p>' in text
     assert "<0" not in text and ">&lt;0.0001</td>" in text
 
 
@@ -352,7 +353,7 @@ def test_records_with_no_task_id(tmp_path):
     prices = load_prices(tmp_path / "prices.yaml")
     collected = report.collect([record(1, task_id=""), record(2)], prices)
     text = render_html(
-        collected, ledger_name="records.jsonl", prices_name="prices.yaml",
+        collected, prices_name="prices.yaml",
         ingest=None, as_of=START, as_of_given=False, stale_after=7,
         budgets_given=False,
     )
@@ -398,7 +399,7 @@ def test_data_checks(tmp_path):
     assert ("Cache writes with no split: 1 (priced at the 5-minute rate, so the "
             "total may be low)") in page(tmp_path)
     late = page(tmp_path, as_of="2026-09-30T00:00:00Z")
-    assert "The newest record is later than the report time." in late
+    assert "The ledger has records from after the report time." in late
 
 
 HOSTILE = (
@@ -442,7 +443,7 @@ def test_refused_outputs(tmp_path, capsys, name):
 @pytest.mark.parametrize("error, code", [(OSError(28, "No space"), 2), (RuntimeError(), 1)])
 def test_a_crash_while_writing_leaves_nothing(tmp_path, monkeypatch, error, code):
     write(tmp_path, [record(1)])
-    (tmp_path / "page.html").write_text("old")
+    (tmp_path / "page.html").write_text("<!doctype html>\n<title>Agent spend</title> old")
     before = sorted(os.listdir(tmp_path))
 
     def fail(handle):
@@ -451,7 +452,7 @@ def test_a_crash_while_writing_leaves_nothing(tmp_path, monkeypatch, error, code
     monkeypatch.setattr(ingest.os, "fsync", fail)
     assert run(tmp_path) == code
     assert sorted(os.listdir(tmp_path)) == before
-    assert (tmp_path / "page.html").read_text() == "old"
+    assert (tmp_path / "page.html").read_text() == "<!doctype html>\n<title>Agent spend</title> old"
 
 
 @pytest.mark.parametrize("more, said", [
@@ -532,9 +533,9 @@ def test_header_parts_and_newest_record(tmp_path):
     header = page(tmp_path, "--until", "2026-10-05").split("</header>")[0]
     parts = re.findall(r'<span class="nb">(.*?)</span>', header)
     assert parts == [
-        "2026-10-01 to 2026-10-05 (UTC)", "1 record", "amounts in USD",
+        "2026-10-01 to 2026-10-05 (UTC)", "1 record", "amounts in <bdi>USD</bdi>",
         "Report time 2026-12-31 00:00 UTC", "set with <code>--as-of</code>",
-        "Newest record 2026-11-10 00:00 UTC",
+        "Newest record in the ledger 2026-11-10 00:00 UTC",
     ]
 
 
@@ -585,3 +586,102 @@ def test_layout_rules(tmp_path):
     assert ".cap .why,.cap .others{grid-column:1/-1" in wide
     assert ".tall{max-height:24rem" in style and ".days{max-height:15rem}" in style
     assert "padding:12px;margin:16px 0}" in style
+
+
+def four_caps(folder):
+    """One cap of each status, with every record in 2026-10."""
+    write(folder, [
+        record(1, agent="a-at"), record(2, agent="a-cannot"),
+        record(3, agent="a-cannot", model="m-new"),
+        record(4, agent="a-near"), record(5, agent="a-under"),
+    ], {("agent", "a-at"): "0.001", ("agent", "a-cannot"): "100",
+        ("agent", "a-near"): "0.005", ("agent", "a-under"): "100"})
+
+
+def test_budgets_stand_on_a_page_of_an_empty_period(tmp_path):
+    four_caps(tmp_path)
+    period = ("--since", "2026-12-01", "--until", "2026-12-05")
+    text = page(tmp_path, *period)
+    assert text.index("No records from 2026-12-01") < text.index('<section id="budgets"')
+    assert "Budgets, 2026-12</h2>" in text and text.count('<li class="cap">') == 4
+    assert 'id="budgets"' not in page(tmp_path, *period, budgets=False)
+
+
+@pytest.mark.parametrize("as_of,month", [
+    ("2026-10-31T00:00:00Z", "2026-10"),
+    ("2026-11-01T00:00:00Z", "2026-11"),
+    ("2026-09-30T23:59:59Z", "2026-09"),
+])
+def test_status_words_and_the_month_of_the_report_time(tmp_path, as_of, month):
+    four_caps(tmp_path)
+    text = page(tmp_path, as_of=as_of)
+    words = re.findall(r'class="status \w+">(.*?)</p>', text)
+    same = month == "2026-10"
+    at = "At cap: new calls are refused" if same else "At cap"
+    assert words == [at, "Cannot decide", "Near cap", "Under cap"]
+    line = f"<p>These caps are for 2026-10. The report time is in {month}.</p>"
+    assert (line in text) is not same
+    if not same:
+        assert "Budgets, 2026-10</h2>\n" + line in text
+        assert "new calls are refused" not in text
+
+
+@pytest.mark.parametrize("given", [True, False])
+def test_newest_record_of_period_and_ledger(tmp_path, given):
+    write(tmp_path, [record(1), record(2, START + timedelta(days=9))])
+    assert "Newest record 2026-10-10 00:00 UTC" in page(tmp_path)
+    for period in (("--until", "2026-10-05"), ("--since", "2026-11-01")):
+        assert "Newest record in the ledger 2026-10-10 00:00 UTC" in page(tmp_path, *period)
+    prices = load_prices(tmp_path / "prices.yaml")
+    text = render_html(
+        report.collect([record(1)], prices), prices_name="prices.yaml", ingest=None,
+        as_of=START - timedelta(days=1), as_of_given=given, stale_after=7,
+        budgets_given=False,
+    )
+    after = "The ledger has records from after the report time."
+    clock = "The newest record is later than the report time. Check the clock"
+    assert (after in text) is given and (clock in text) is not given
+
+
+def test_the_cap_row_says_when_it_counts_the_higher_price(tmp_path):
+    line = ('<p class="muted why">Counts cache writes with no split at the one-hour '
+            "price, so it is higher than in the tables.</p>")
+    split = record(1, model="m-split", cache_write_tokens=1000)
+    write(tmp_path, [split], {("agent", "planner"): "100"})
+    assert page(tmp_path).count(line) == 1
+    # At the cap the lower figure shows, and with no 1 hour price there is one.
+    write(tmp_path, [split], {("agent", "planner"): "0.001"})
+    assert line not in page(tmp_path)
+    write(tmp_path, [record(1, cache_write_tokens=1000)], {("agent", "planner"): "100"})
+    assert line not in page(tmp_path)
+
+
+def test_chart_titles_and_zero_days(tmp_path):
+    write(tmp_path, [
+        record(1), record(2, model="m-new"),
+        record(3, START + timedelta(days=1), input_tokens=0, output_tokens=0),
+    ])
+    text = page(tmp_path)
+    assert 'title="2026-10-01: 0.0045 USD, 2 records, 1 unpriced"' in text
+    assert 'title="2026-10-02: 0.0000 USD, 1 record"><i style="height:0.00%;min-height:1px">' in text
+
+
+def test_the_currency_stands_alone_wherever_it_is_text(tmp_path):
+    write(tmp_path, [record(1, model="m-split", cache_write_tokens=1000)],
+          {("agent", "planner"): "0.009"})
+    text = page(tmp_path)
+    assert "Spend is between" in text
+    body = text.split("</style>")[1].replace("<bdi>USD</bdi>", "")
+    assert "USD" not in re.sub(r"<[^>]*>", "", body)
+
+
+@pytest.mark.parametrize("flags,span,sentence", [
+    (("--since", "2026-10-02"), "from 2026-10-02 on", "No records from 2026-10-02 on."),
+    (("--until", "2026-09-20"), "up to 2026-09-20", "No records up to 2026-09-20."),
+])
+def test_an_open_period_with_no_records(tmp_path, capsys, flags, span, sentence):
+    write(tmp_path, [record(1)])
+    text = page(tmp_path, *flags)
+    assert f'<span class="nb">{span} (UTC)</span>' in text
+    assert f"<p>{sentence} This ledger holds 1 record" in text
+    assert f"(0 records, {span} UTC)." in capsys.readouterr().out

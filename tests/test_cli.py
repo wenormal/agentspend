@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from agentspend import cli
+from agentspend import bench, cli
 from agentspend import ingest as ingest_module
 from agentspend.synth import generate
 
@@ -205,10 +205,15 @@ def test_stopped_ingest_takes_its_temporary_files_away(
 
 def test_demo_leaves_a_source_file_that_is_not_its_own(capsys, tmp_path):
     (tmp_path / "demo-source.jsonl").write_text("mine\n")
-    code, out, err = run(capsys, "demo", "--out", str(tmp_path))
-    assert code == 2 and out == "" and "not from the demo" in err
+    code, _, err = run(capsys, "demo", "--out", str(tmp_path))
+    assert code == 0 and err == ""
     assert (tmp_path / "demo-source.jsonl").read_text() == "mine\n"
-    assert os.listdir(tmp_path) == ["demo-source.jsonl"]
+
+
+def test_bench_help_says_lines(capsys):
+    assert bench.main(["--help"]) == 0
+    said = " ".join(capsys.readouterr().out.split())
+    assert "lines, 1000 to 10000000 (default: 100000)" in said
 
 
 def test_help_of_demo_and_stale_after(capsys):

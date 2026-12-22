@@ -1,4 +1,5 @@
 import json
+import os
 import re
 
 import pytest
@@ -441,15 +442,134 @@ def test_demo_runs_again_over_its_own_folder(tmp_path, capsys):
     assert files(out) == first
 
 
-@pytest.mark.parametrize("name", [
-    "records.jsonl", "prices.yaml", "budgets.yaml", "dashboard.html",
-])
-def test_demo_leaves_other_files_alone(tmp_path, capsys, name):
-    (tmp_path / name).write_text("mine\n")
-    assert cli.main(["demo", "--out", str(tmp_path)]) == 2
+
+
+DEMO_NAMES = (
+    "records.jsonl", "records.ingest-summary.json", "prices.yaml", "budgets.yaml",
+    "dashboard.html",
+)
+
+
+@pytest.fixture
+def small_demo(monkeypatch):
+    monkeypatch.setattr(cli, "DEMO_CALLS", 200)
+
+
+def snapshot(folder):
+    """Every name under folder with its kind and bytes."""
+    found = {}
+    for path in sorted(folder.rglob("*")):
+        key = path.relative_to(folder).as_posix()
+        if path.is_symlink():
+            found[key] = ("link", os.readlink(path))
+        elif path.is_dir():
+            found[key] = ("folder", None)
+        else:
+            found[key] = ("file", path.read_bytes())
+    return found
+
+
+def refusal(path):
+    return (f"agentspend: error: {path} is not the file this demo writes. "
+            "Give --out another folder.\n")
+
+
+@pytest.mark.parametrize("kind", ["file", "link", "folder"])
+@pytest.mark.parametrize("name", [*DEMO_NAMES, "records.rejects.jsonl"])
+def test_demo_writes_over_nobody(tmp_path, capsys, small_demo, name, kind):
+    good, out = tmp_path / "good", tmp_path / "out"
+    assert cli.main(["demo", "--out", str(good)]) == 0
+    out.mkdir()
+    (out / "notes.txt").write_text("other\n")
+    if kind == "file":
+        (out / name).write_text("mine\n")
+    elif kind == "folder":
+        (out / name).mkdir()
+    else:
+        # A link to the very bytes the demo writes stops it too.
+        source = good / name if name in DEMO_NAMES else good / "records.jsonl"
+        (out / name).symlink_to(source)
+    before, kept = snapshot(out), snapshot(good)
+    capsys.readouterr()
+    assert cli.main(["demo", "--out", str(out)]) == 2
     said = capsys.readouterr()
-    assert said.out == ""
-    assert said.err == (
-        f"agentspend: error: {tmp_path} holds files that are not from the demo. "
-        "Give --out another folder.\n")
-    assert files(tmp_path) == {name: b"mine\n"}
+    assert said.out == "" and said.err == refusal(out / name)
+    assert snapshot(out) == before and snapshot(good) == kept
+
+
+def test_demo_into_a_missing_empty_used_or_own_folder(tmp_path, capsys, small_demo):
+    missing, empty, used = tmp_path / "a" / "b", tmp_path / "empty", tmp_path / "used"
+    empty.mkdir()
+    used.mkdir()
+    (used / "notes.txt").write_text("other\n")
+    for out in (missing, empty, used):
+        assert cli.main(["demo", "--out", str(out)]) == 0
+        first, said = snapshot(out), capsys.readouterr().out
+        assert set(DEMO_NAMES) <= set(first) and "demo-source.jsonl" not in first
+        summary = json.loads((out / "records.ingest-summary.json").read_text())
+        assert summary["out_path"] == str(out / "records.jsonl")
+        assert summary["source"] == str(out / "demo-source.jsonl")
+        assert cli.main(["demo", "--out", str(out)]) == 0
+        assert snapshot(out) == first and capsys.readouterr().out == said
+    assert (used / "notes.txt").read_text() == "other\n"
+
+
+def test_demo_summary_may_differ_in_its_paths_only(tmp_path, capsys, small_demo):
+    assert cli.main(["demo", "--out", str(tmp_path)]) == 0
+    said = capsys.readouterr().out
+    file = tmp_path / "records.ingest-summary.json"
+    data = json.loads(file.read_text())
+    moved = dict(data, source="/old/demo-source.jsonl", out_path="/old/records.jsonl")
+    file.write_bytes(cli._summary_bytes(moved))
+    before = snapshot(tmp_path)
+    assert cli.main(["demo", "--out", str(tmp_path)]) == 0
+    assert snapshot(tmp_path) == before and capsys.readouterr().out == said
+    for other in (cli._summary_bytes(dict(data, rejected=1)),
+                  json.dumps(data).encode()):
+        file.write_bytes(other)
+        before = snapshot(tmp_path)
+        assert cli.main(["demo", "--out", str(tmp_path)]) == 2
+        assert capsys.readouterr().err == refusal(file)
+        assert snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("step", ["ingest", "_write_page"])
+def test_demo_stopped_while_making_leaves_the_folder(
+        tmp_path, capsys, small_demo, monkeypatch, step):
+    def stop(*args, **kwargs):
+        raise cli._Stopped(2)
+
+    monkeypatch.setattr(cli, step, stop)
+    used = tmp_path / "used"
+    used.mkdir()
+    (used / "notes.txt").write_text("other\n")
+    for out in (used, tmp_path / "missing"):
+        assert cli.main(["demo", "--out", str(out)]) == 130
+    assert snapshot(tmp_path) == {
+        "used": ("folder", None), "used/notes.txt": ("file", b"other\n"),
+    }
+
+
+@pytest.mark.parametrize("given", [True, False])
+def test_html_writes_over_no_file_of_somebody(
+        tmp_path, capsys, small_demo, monkeypatch, given):
+    out = tmp_path / "d"
+    assert cli.main(["demo", "--out", str(out)]) == 0
+    monkeypatch.chdir(tmp_path)
+    name = "mine.html" if given else "agentspend-2026-11-30.html"
+    argv = ["html", str(out / "records.jsonl"), "--as-of", "2026-11-30T09:00:00Z"]
+    argv += ["-o", name] if given else []
+    page = tmp_path / name
+    for own in (b"mine\n", b"<!doctype html>\n<title>My page</title>\n",
+                b" " * 2000 + b"<title>Agent spend"):
+        page.write_bytes(own)
+        capsys.readouterr()
+        assert cli.main(argv) == 2
+        assert capsys.readouterr().err == (
+            f"agentspend: error: {name} exists and is not a page of agentspend. "
+            "Choose another name.\n")
+        assert page.read_bytes() == own
+    page.write_bytes(b"")
+    assert cli.main(argv) == 0
+    assert cli.main(argv) == 0
+    assert page.read_bytes().startswith(b"<!doctype html>")

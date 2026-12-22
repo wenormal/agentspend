@@ -78,7 +78,9 @@ def test_shape(tmp_path):
         assert shape.policy == POLICY
         for box in re.findall(r'<div class="x(?: [a-z ]+)?"[^>]*>', text):
             assert 'tabindex="0"' in box and 'role="region"' in box
-            assert "aria-label=" in box
+            name = re.search(r'aria-label="([^"]*)"', box).group(1)
+            assert name.endswith(", table")
+            assert f">{name}</h2>" not in text
 
 
 def test_web_addresses_are_only_the_icon_and_price_sources(tmp_path):

@@ -173,8 +173,7 @@ def _scan(
             with open(file, "rb") as handle:
                 end, at = end_of_file(handle.fileno()), 0
                 for line_no, chunk in enumerate(handle, start=1):
-                    # A disk that gives every file the size 0 sets no end.
-                    if end and at >= end:
+                    if end is not None and at >= end:
                         break
                     at += len(chunk)
                     if line_no == 1 and chunk.startswith(_BOM):

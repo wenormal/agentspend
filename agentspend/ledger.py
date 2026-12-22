@@ -43,8 +43,9 @@ class Ledger:
         Writers at once: each holds the file while it looks at the last line
         and adds its own, and a reader waits for that before it looks where
         the file ends. docs/record-format.md says where that does not hold.
-        ingest replaces its output file, so a record appended to that file
-        while ingest runs is lost.
+        A ledger that was replaced by a new file during the wait gets the
+        record in the new file. ingest replaces its output file without the
+        lock, so a record appended to that file while ingest runs is lost.
         """
         try:
             line = rec.to_json_line()
@@ -54,20 +55,35 @@ class Ledger:
         except (ValueError, TypeError) as exc:
             raise self._error(f"record not written: {exc}") from None
         try:
+            whole = self._append(data)
+        except OSError as exc:
+            raise self._error(f"cannot write ledger ({exc.strerror})") from None
+        if not whole:
+            raise self._error("only part of the line was written")
+
+    def _append(self, data: bytes) -> bool:
+        """Add data as a line of its own. False: only part of it was written."""
+        for last_try in (False,) * 9 + (True,):
             fd = os.open(self.path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
             try:
                 with held(fd, alone=True):
+                    if not last_try and not self._is_ledger(fd):
+                        continue
                     if os.fstat(fd).st_size:
                         os.lseek(fd, -1, os.SEEK_END)
                         if os.read(fd, 1) != b"\n":
                             data = b"\n" + data
-                    written = os.write(fd, data)
+                    return os.write(fd, data) == len(data)
             finally:
                 os.close(fd)
-        except OSError as exc:
-            raise self._error(f"cannot write ledger ({exc.strerror})") from None
-        if written != len(data):
-            raise self._error("only part of the line was written")
+        return False  # not reached, the last try writes
+
+    def _is_ledger(self, fd: int) -> bool:
+        """False when the ledger is another file by now, or gone."""
+        try:
+            return os.path.samestat(os.fstat(fd), os.stat(self.path))
+        except FileNotFoundError:
+            return False
 
     def _require_readable(self) -> None:
         try:

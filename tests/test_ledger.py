@@ -198,6 +198,17 @@ def test_a_ledger_that_somebody_else_holds_stops_nobody_for_long(tmp_path, monke
 
 
 @needs_lock
+def test_an_error_inside_gives_the_lock_back(tmp_path, monkeypatch):
+    monkeypatch.setattr(filelock, "WAIT", 0)
+    path = tmp_path / "records.jsonl"
+    path.write_text("")
+    with open(path, "rb") as ours, open(path, "rb") as other:
+        with pytest.raises(KeyboardInterrupt), filelock.held(ours.fileno(), alone=True):
+            raise KeyboardInterrupt
+        assert filelock._take(other.fileno(), filelock.fcntl.LOCK_EX)
+
+
+@needs_lock
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
 @pytest.mark.parametrize("alone", [True, False])
 def test_a_worker_started_in_between_does_not_keep_the_lock(tmp_path, monkeypatch, alone):
@@ -223,11 +234,55 @@ def test_a_worker_started_in_between_does_not_keep_the_lock(tmp_path, monkeypatc
 def test_a_disk_that_says_every_size_is_0_hides_no_record(tmp_path, monkeypatch):
     book = ledger(tmp_path / "records.jsonl")
     book.record(rec())
-    monkeypatch.setattr("agentspend.ingest.end_of_file", lambda fd: 0)
+    real = os.fstat
+    monkeypatch.setattr(
+        os, "fstat", lambda fd: os.stat_result([*real(fd)[:6], 0, *real(fd)[7:10]]))
     assert list(read_records(book.path)) == [rec()]
 
 
-def test_a_file_that_grows_is_read_up_to_where_it_ended(tmp_path):
+def test_a_file_that_was_empty_at_the_start_stays_empty_for_that_read(tmp_path, monkeypatch):
+    path = tmp_path / "records.jsonl"
+    path.write_text("")
+
+    def then_somebody_writes(fd):
+        end = filelock.end_of_file(fd)
+        path.write_text(rec().to_json_line() + "\n" + "half a line")
+        return end
+
+    monkeypatch.setattr("agentspend.ingest.end_of_file", then_somebody_writes)
+    assert list(read_records(path)) == []
+
+
+@needs_lock
+@pytest.mark.parametrize("new_file", [True, False])
+def test_a_record_follows_a_ledger_that_was_replaced_meanwhile(tmp_path, monkeypatch, new_file):
+    monkeypatch.setattr(filelock, "WAIT", 30)
+    book = ledger(tmp_path / "records.jsonl")
+    book.record(rec())
+    writer = threading.Thread(target=book.record, args=(rec(agent="late"),), daemon=True)
+    with open(book.path, "rb") as script, filelock.held(script.fileno(), alone=True):
+        writer.start()
+        writer.join(0.3)
+        assert writer.is_alive()
+        if new_file:
+            (tmp_path / "new").write_bytes(script.read())
+            os.replace(tmp_path / "new", book.path)
+        else:
+            os.replace(book.path, tmp_path / "old")
+    writer.join(30)
+    before = [rec()] if new_file else []
+    assert list(read_records(book.path)) == [*before, rec(agent="late")]
+
+
+def test_a_disk_that_tells_no_two_files_apart_still_gets_the_record(tmp_path, monkeypatch):
+    monkeypatch.setattr(Ledger, "_is_ledger", lambda self, fd: False)
+    book = ledger(tmp_path / "records.jsonl")
+    book.record(rec())
+    assert list(read_records(book.path)) == [rec()]
+
+
+def test_a_file_that_grows_is_read_up_to_where_it_ended(tmp_path, monkeypatch):
+    monkeypatch.setattr(filelock, "WAIT", 60)
     book = ledger(tmp_path / "records.jsonl")
     for _ in range(3):
         book.record(rec())
@@ -236,7 +291,7 @@ def test_a_file_that_grows_is_read_up_to_where_it_ended(tmp_path):
     # A long read holds nobody up.
     writer = threading.Thread(target=book.record, args=(rec(),), daemon=True)
     writer.start()
-    writer.join(5)
+    writer.join(20)
     assert not writer.is_alive()
     with open(book.path, "a") as other:
         other.write(rec().to_json_line() * 200 + "\n" + "half a line")

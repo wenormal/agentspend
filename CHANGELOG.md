@@ -32,6 +32,8 @@ All notable changes are listed here. The format follows
   lines in the ledger, and a budget check at that moment could stop with an
   error. No record was lost and no check said yes because of it. v0.2.0's own
   test on Linux failed on this.
+- A record that is added while a script replaces the ledger, and holds its lock,
+  goes into the new file. Before, it could go into the old one and be lost.
 
 ## [0.2.0] - 2026-12-22
 

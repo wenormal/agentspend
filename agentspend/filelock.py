@@ -38,10 +38,17 @@ def held(fd: int, alone: bool) -> Iterator[None]:
                 fcntl.flock(fd, fcntl.LOCK_UN)
 
 
-def end_of_file(fd: int) -> int:
-    """The size of the file at a moment when no record is half written."""
+def end_of_file(fd: int) -> int | None:
+    """Where a file just opened ends, at a moment when no record is half written.
+
+    None: this disk gives every file the size 0, so it does not say.
+    """
     with held(fd, alone=False):
-        return os.fstat(fd).st_size
+        size = os.fstat(fd).st_size
+        if size == 0 and os.read(fd, 1):
+            os.lseek(fd, 0, os.SEEK_SET)
+            return None
+        return size
 
 
 def _take(fd: int, kind: int) -> bool:

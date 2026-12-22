@@ -80,12 +80,17 @@ check a budget while others write. Each record lands whole on its own line. A
 check reads the records that were there when it began.
 
 This rests on the file lock of the operating system (`flock`), held for a
-moment only. When another program holds the ledger for longer than a second,
-for example a script of yours, agentspend goes on without the lock. It does the
-same on Windows and on some network disks, which have no such lock. Then a
-blank line can be left between two records, which readers skip, and a check
-made during a write can stop with an error. So can a check while a program that
-does not use `Ledger.record` writes.
+moment only. When another program holds the ledger, for example a script of
+yours, each record and each check waits up to a second and then goes on without
+the lock. On Windows and on some network disks, which have no such lock, they
+go on at once. Then a blank line can be left between two records, which readers
+skip, and a check made during a write can stop with an error. So can a check
+while a program that does not use `Ledger.record` writes.
+
+A script that replaces the ledger with a new file must hold that lock from
+before it reads the old file until the new one is in place, and for less than a
+second. A record that waits meanwhile goes into the new file. Without the lock,
+a record added in between is lost.
 
 ## Price file
 

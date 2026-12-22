@@ -112,8 +112,7 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
         raise CliError(f"input not found: {args.input}")
     table, _ = _load_prices(args.prices)
     try:
-        ingest(args.input, args.format, args.out,
-               priced_models={row.model for row in table.rows})
+        ingest(args.input, args.format, args.out, prices=table)
     except LedgerError as exc:
         raise CliError(f"cannot read input: {exc}. Check the file.", EXIT_USAGE)
     except OSError as exc:
@@ -182,8 +181,7 @@ def _cmd_demo(args: argparse.Namespace) -> int:
         recs = generate(DEMO_CALLS + 1)
         raw.write_text("".join(r.to_json_line() + "\n" for r in recs), encoding="utf-8")
         table, name = _load_prices(str(out / _DEFAULT_PRICES_NAME))
-        result = ingest(raw, "jsonl", records_path,
-                        priced_models={row.model for row in table.rows})
+        result = ingest(raw, "jsonl", records_path, prices=table)
     except OSError as exc:
         raise CliError(f"cannot write {out}: {exc.strerror or exc}")
     finally:

@@ -14,7 +14,10 @@ from pathlib import Path
 from typing import Callable, Iterable, Iterator, Mapping
 
 from agentspend.adapters import ADAPTERS, BadRecord
-from agentspend.types import IngestResult, LedgerError, Record, RejectedLine
+from agentspend.price import PriceTable
+from agentspend.types import (
+    IngestResult, LedgerError, PriceError, Record, RejectedLine,
+)
 
 SUMMARY_NAME = "ingest-summary.json"
 _SUFFIXES = (".jsonl", ".json")
@@ -110,13 +113,16 @@ def ingest(
     out: str | Path,
     priced_models: Iterable[str] | None = None,
     context: Mapping[str, str] | None = None,
+    prices: PriceTable | None = None,
 ) -> IngestResult:
     """Read path, write clean records to out, return the counts.
 
     Beside out it writes ``<out stem>.rejects.jsonl`` (only when a line was
-    rejected) and ``ingest-summary.json``. priced_models, when given, is the
-    set of model names that have a price; records of any other model are
-    listed as unpriced. With None the check is skipped.
+    rejected) and ``ingest-summary.json``. prices, when given, is the price
+    table: a record it cannot price at the record's own time is listed as
+    unpriced, as the report does. Without it, priced_models, when given, is
+    the set of model names that have a price; records of any other model are
+    listed as unpriced. With neither the check is skipped.
     """
     path, out = Path(path), Path(out)
     _check_format(path, fmt)
@@ -126,7 +132,8 @@ def ingest(
 
     lines_read = written = rejected = dups = missing = 0
     seen: set[str] = set()
-    model_counts: dict[str, int] = {}
+    unpriced_counts: dict[str, int] = {}
+    known = None if priced_models is None else set(priced_models)
     out_handle = reject_handle = None
     try:
         for source, line_no, raw, result in _scan(files, fmt, context):
@@ -151,7 +158,16 @@ def ingest(
                 out_handle = open(out, "w", encoding="utf-8")
             out_handle.write(result.to_json_line() + "\n")
             written += 1
-            model_counts[result.model] = model_counts.get(result.model, 0) + 1
+            priced = True
+            if prices is not None:
+                try:
+                    prices.cost(result)
+                except PriceError:
+                    priced = False
+            elif known is not None:
+                priced = result.model in known
+            if not priced:
+                unpriced_counts[result.model] = unpriced_counts.get(result.model, 0) + 1
     finally:
         for handle in (out_handle, reject_handle):
             if handle is not None:
@@ -166,12 +182,10 @@ def ingest(
         reject_path=str(reject_file) if rejected else None,
     )
     unpriced = None
-    if priced_models is not None:
-        known = set(priced_models)
+    if prices is not None or known is not None:
         unpriced = [
             {"model": m, "records": n}
-            for m, n in sorted(model_counts.items(), key=lambda kv: (-kv[1], kv[0]))
-            if m not in known
+            for m, n in sorted(unpriced_counts.items(), key=lambda kv: (-kv[1], kv[0]))
         ]
     summary = {
         "source": str(path),

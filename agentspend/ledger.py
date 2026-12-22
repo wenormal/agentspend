@@ -14,6 +14,7 @@ from typing import Iterator
 
 from agentspend import budget, report
 from agentspend.adapters import parse_jsonl
+from agentspend.filelock import hold_alone
 from agentspend.ingest import in_groups, read_records
 from agentspend.price import PriceTable, default_prices_path, load_prices
 from agentspend.types import LedgerError, Record, RejectedLine
@@ -39,11 +40,11 @@ class Ledger:
         """Append one record as one line, in a single write.
 
         A last line with no line end is closed first, so records never join.
-        Writers at once: each appends its whole line in one write to a file
-        opened for appending, which a local disk keeps apart. If two see the
-        same open last line, a blank line is left, and readers skip it. A
-        network disk may not keep writes apart. ingest replaces its output
-        file, so a record appended to that file while ingest runs is lost.
+        Writers at once: each holds the file while it looks at the last line
+        and adds its own, and a reader waits for that before it looks where
+        the file ends. docs/record-format.md says where that does not hold.
+        ingest replaces its output file, so a record appended to that file
+        while ingest runs is lost.
         """
         try:
             line = rec.to_json_line()
@@ -55,6 +56,7 @@ class Ledger:
         try:
             fd = os.open(self.path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
             try:
+                hold_alone(fd)
                 if os.fstat(fd).st_size:
                     os.lseek(fd, -1, os.SEEK_END)
                     if os.read(fd, 1) != b"\n":

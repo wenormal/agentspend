@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Iterator, Mapping
 
 from agentspend.adapters import ADAPTERS, BadRecord
+from agentspend.filelock import end_of_file
 from agentspend.fmt import one_line
 from agentspend.price import PriceTable
 from agentspend.types import (
@@ -163,13 +164,18 @@ def _scan(
 ) -> Iterator[tuple[str, int, str, Record | str, tuple[str, ...]]]:
     """Yield (source, line_no, raw, Record or reason, unknown keys) per line.
 
-    Blank lines are skipped. Unknown keys are counted for jsonl only.
+    Blank lines are skipped. Unknown keys are counted for jsonl only. A file
+    that grows while it is read is read up to where it ended at the start.
     """
     adapter = ADAPTERS[fmt]
     for file, source in files:
         try:
             with open(file, "rb") as handle:
+                end, at = end_of_file(handle.fileno()), 0
                 for line_no, chunk in enumerate(handle, start=1):
+                    if at >= end:
+                        break
+                    at += len(chunk)
                     if line_no == 1 and chunk.startswith(_BOM):
                         chunk = chunk[len(_BOM):]
                     if not chunk.strip():

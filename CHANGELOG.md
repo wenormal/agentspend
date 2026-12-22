@@ -24,6 +24,14 @@ All notable changes are listed here. The format follows
   `from DATE on` or `up to DATE`.
 - Reading a records file is faster.
 - The tests on macOS run on Intel machines.
+- A file that grows while it is read is read up to where it ended at the start.
+
+### Fixed
+
+- On Linux, two programs that recorded at the same moment could leave blank
+  lines in the ledger, and a budget check at that moment could stop with an
+  error. No record was lost and no check said yes because of it. v0.2.0's own
+  test on Linux failed on this.
 
 ## [0.2.0] - 2026-12-22
 

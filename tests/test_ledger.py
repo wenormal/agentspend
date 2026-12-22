@@ -1,10 +1,12 @@
 import subprocess
 import sys
+import threading
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
+from agentspend import filelock
 from agentspend.budget import Budgets
 from agentspend.ingest import read_records
 from agentspend.ledger import Ledger
@@ -121,6 +123,71 @@ def test_two_processes_leave_400_whole_lines(tmp_path):
     assert len(records) == 400
     assert len({r.call_id for r in records}) == 400
     assert path.read_bytes().count(b"\n") == 400
+
+
+def while_half_a_line_is_written(path, action):
+    """Run action in a thread while another writer is in the middle of a line.
+
+    Returns (action was waiting, its result).
+    """
+    line = (rec().to_json_line() + "\n").encode()
+    got = []
+    with open(path, "ab", buffering=0) as other:
+        filelock.hold_alone(other.fileno())
+        other.write(line[:100])
+        thread = threading.Thread(target=lambda: got.append(action()), daemon=True)
+        thread.start()
+        thread.join(0.3)
+        waited = thread.is_alive()
+        other.write(line[100:])
+    thread.join(30)
+    return waited, got[0] if got else None
+
+
+@pytest.mark.skipif(filelock.fcntl is None, reason="needs the file lock")
+def test_a_record_waits_for_the_line_another_writer_is_in(tmp_path):
+    book = ledger(tmp_path / "records.jsonl")
+    book.record(rec())
+    assert while_half_a_line_is_written(book.path, lambda: book.record(rec())) == (True, None)
+    assert book.path.read_text() == (rec().to_json_line() + "\n") * 3
+
+
+@pytest.mark.skipif(filelock.fcntl is None, reason="needs the file lock")
+def test_a_check_waits_for_the_line_another_writer_is_in(tmp_path):
+    book = ledger(tmp_path / "records.jsonl")
+    book.record(rec())
+    waited, answer = while_half_a_line_is_written(
+        book.path, lambda: book.check_budget(agent="planner", month="2026-12"))
+    assert waited and answer == (True, "spent 2.00 of 50.00 USD, left 48.00")
+
+
+def test_a_file_that_grows_is_read_up_to_where_it_ended(tmp_path):
+    book = ledger(tmp_path / "records.jsonl")
+    for _ in range(3):
+        book.record(rec())
+    reading = read_records(book.path)
+    assert next(reading) == rec()
+    # A long read holds nobody up.
+    writer = threading.Thread(target=book.record, args=(rec(),), daemon=True)
+    writer.start()
+    writer.join(5)
+    assert not writer.is_alive()
+    with open(book.path, "a") as other:
+        other.write(rec().to_json_line() * 200 + "\n" + "half a line")
+    assert list(reading) == [rec(), rec()]
+
+
+@pytest.mark.parametrize("missing", ["module", "on this disk"])
+def test_without_a_file_lock_everything_still_works(tmp_path, monkeypatch, missing):
+    class NoLock:
+        LOCK_EX = LOCK_SH = LOCK_UN = 0
+
+        @staticmethod
+        def flock(fd, kind):
+            raise OSError("no locks available")
+
+    monkeypatch.setattr(filelock, "fcntl", None if missing == "module" else NoLock)
+    test_append_then_read_back(tmp_path)
 
 
 def test_an_uncertain_cache_write_price_raises(tmp_path):

@@ -72,6 +72,18 @@ and the record is kept. Ingest then prints one more line, such as
 `unknown_fields: 1 (cache_write_tokns, 1 record)`, with at most three names,
 and writes the counts to the summary file.
 
+## Several programs, one ledger
+
+On Linux and macOS several programs on one machine can add records to the same
+ledger with `Ledger.record`, and check a budget while others write. Each record
+lands whole on its own line. A check reads the records that were there when it
+began.
+
+This rests on the file lock of the operating system. Windows and some network
+disks have none for this use. There a blank line can be left between two
+records, which readers skip, and a check made during a write can stop with an
+error. So can a check while a program that does not use `Ledger.record` writes.
+
 ## Price file
 
 `agentspend/prices.yaml` is the default price table. Rates are per million

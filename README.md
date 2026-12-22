@@ -181,7 +181,7 @@ One-page summary: [docs/QUICKTEACH.md](docs/QUICKTEACH.md).
 
 ## Tests and proof
 
-Run the tests with `make test`. The same command runs in CI on Linux and macOS (Python 3.10 and 3.12); the badge at the top shows its state.
+Run the tests with `make test`. The same command runs on GitHub on Linux with Python 3.10 and 3.12; the badge at the top shows its state. On a Mac the tests run before each release, with Python 3.12 only.
 [CLAIMS.md](CLAIMS.md) lists each claim that has a public record, with its record id. Job totals and Message by message, under Results, have none.
 
 ## Releases

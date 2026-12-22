@@ -275,10 +275,12 @@ def test_a_record_follows_a_ledger_that_was_replaced_meanwhile(tmp_path, monkeyp
 
 
 def test_a_disk_that_tells_no_two_files_apart_still_gets_the_record(tmp_path, monkeypatch):
-    monkeypatch.setattr(Ledger, "_is_ledger", lambda self, fd: False)
+    looks = []
+    monkeypatch.setattr(Ledger, "_is_ledger", lambda self, fd: looks.append(fd))
     book = ledger(tmp_path / "records.jsonl")
     book.record(rec())
     assert list(read_records(book.path)) == [rec()]
+    assert len(looks) == 9  # ten tries, the last one writes without a look
 
 
 def test_a_file_that_grows_is_read_up_to_where_it_ended(tmp_path, monkeypatch):

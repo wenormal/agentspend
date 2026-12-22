@@ -89,8 +89,9 @@ while a program that does not use `Ledger.record` writes.
 
 A script that replaces the ledger with a new file must hold that lock from
 before it reads the old file until the new one is in place, and for less than a
-second. A record that waits meanwhile goes into the new file. Without the lock,
-a record added in between is lost.
+second. Only one such script may run at a time, with a pause between two runs.
+A record that waits meanwhile goes into the new file. Without the lock, a record
+added in between is lost.
 
 ## Price file
 

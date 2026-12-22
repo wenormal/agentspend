@@ -7,7 +7,7 @@ prompt (input + cache read + cache write) is above it.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -222,6 +222,20 @@ class PriceTable:
                     raise PriceError(record.model, record.ts)
                 total += one_hour * row.cache_write_1h_per_m
         return total / _MILLION
+
+    def cost_range(self, record: Record) -> tuple[Decimal, Decimal]:
+        """(low, high) cost of one record. Raises PriceError where cost does.
+
+        The two are equal unless unsplit(record) is true. Then they are the
+        cost with all cache writes at each of the two cache write prices.
+        """
+        cost = self.cost(record)
+        if not self.unsplit(record):
+            return cost, cost
+        other = self.cost(
+            replace(record, cache_write_1h_tokens=record.cache_write_tokens)
+        )
+        return min(cost, other), max(cost, other)
 
     def unsplit(self, record: Record) -> bool:
         """True when the missing cache write split could change the cost.

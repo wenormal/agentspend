@@ -252,8 +252,8 @@ def _cmd_budget(args: argparse.Namespace) -> int:
     word = "allowed" if answer.allowed else "refused"
     name = budget.one_line(answer.name)
     print(f"{word}: {name}, {answer.month}\n{answer.reason}")
-    if answer.cap is not None and answer.spent >= answer.cap * _WARN_FROM:
-        used = (answer.spent * 100 / answer.cap).quantize(
+    if answer.cap is not None and answer.spent_high >= answer.cap * _WARN_FROM:
+        used = (answer.spent_high * 100 / answer.cap).quantize(
             Decimal("0.1"), rounding=ROUND_DOWN
         )
         print(f"agentspend: warning: {name} has used {used}% of its cap "

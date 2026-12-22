@@ -1,8 +1,8 @@
 """Monthly spend caps: may an agent or a project spend a little more.
 
 The answer is yes, no, or cannot decide. It is never yes while the spend
-against a cap is unknown. Caps are per UTC calendar month. See
-docs/budgets.md.
+against a cap is unknown, or when it depends on which cache write price
+applies. Caps are per UTC calendar month. See docs/budgets.md.
 """
 
 from __future__ import annotations
@@ -55,14 +55,17 @@ class Unpriced:
 class Verdict:
     """allowed is True, False, or None when it cannot be decided.
 
-    cap and spent are None when no cap is set: the records are not read then.
-    spent is the priced spend only. reason is one line of plain words.
+    cap, spent and spent_high are None when no cap is set: the records are not
+    read then. spent is the priced spend only, with cache writes that have no
+    split at the lower price; spent_high has them at the higher price. reason
+    is one line of plain words.
     """
 
     allowed: bool | None
     name: str
     month: str
     spent: Decimal | None
+    spent_high: Decimal | None
     cap: Decimal | None
     estimate: Decimal
     unpriced: Unpriced
@@ -217,6 +220,20 @@ def _room(spent: Decimal, cap: Decimal, estimate: Decimal, currency: str) -> str
     return f"{head}, left {left:,f}"
 
 
+def _between(
+    low: Decimal, high: Decimal, cap: Decimal, currency: str
+) -> str:
+    """The spend at the two cache write prices, against the cap."""
+    fine = _needs_fine(low, high, cap) or (
+        low.quantize(_CENT, rounding=ROUND_CEILING)
+        == high.quantize(_CENT, rounding=ROUND_CEILING)
+    )
+    unit = _FINE if fine else _CENT
+    lo = low.quantize(unit, rounding=ROUND_CEILING)
+    hi, c, _, _ = _rounded(high, cap, Decimal(0), unit)
+    return f"Spend is between {lo:,f} and {hi:,f} of {c:,f} {currency}."
+
+
 def check(
     records: Iterable[Record],
     prices: PriceTable,
@@ -229,10 +246,12 @@ def check(
 ) -> Verdict:
     """Decide whether one agent or one project may spend estimate more.
 
-    In order: no cap for the name is a yes; priced spend at or over the cap is
-    a no; any record of the name in the month with no price means it cannot be
-    decided; spend plus estimate at or over the cap is a no; else yes. records
-    is read once, one at a time.
+    A record with cache writes and no split has a low and a high cost. In
+    order: no cap for the name is a yes; low spend at or over the cap is a no;
+    any record of the name in the month with no price means it cannot be
+    decided; low spend plus estimate at or over the cap is a no; high spend
+    plus estimate at or over the cap cannot be decided; else yes. records is
+    read once, one at a time.
     """
     if (agent is None) == (project is None):
         raise ValueError("give exactly one of agent or project")
@@ -248,20 +267,24 @@ def check(
         )
     cap = budgets.caps.get((kind, name))
     if cap is None:
-        return Verdict(True, name, month, None, None, estimate, Unpriced(),
+        return Verdict(True, name, month, None, None, None, estimate, Unpriced(),
                        f"no cap is set for {one_line(name)}")
 
-    spent = Decimal(0)
-    count = 0
+    spent = spent_high = Decimal(0)
+    count = unsplit = 0
     models: set[str] = set()
     for rec in records:
         if getattr(rec, kind) != name or _month_of(rec.ts) != month:
             continue
         try:
-            spent += prices.cost(rec)
+            low, high = prices.cost_range(rec)
         except PriceError:
             count += 1
             models.add(rec.model)
+        else:
+            spent += low
+            spent_high += high
+            unsplit += low != high
 
     unpriced = Unpriced(count, tuple(sorted(models)))
     if spent >= cap:
@@ -276,6 +299,16 @@ def check(
         )
     elif spent + estimate >= cap:
         allowed, reason = False, _refusal(spent, cap, estimate, prices.currency)
+    elif spent_high + estimate >= cap:
+        what = "record" if unsplit == 1 else "records"
+        does = "does" if unsplit == 1 else "do"
+        allowed = None
+        reason = one_line(
+            f"{unsplit:,} {what} of {name} in {month} {does} not say which cache "
+            f"write price applies. {_between(spent, spent_high, cap, prices.currency)}"
+        )
     else:
-        allowed, reason = True, _room(spent, cap, estimate, prices.currency)
-    return Verdict(allowed, name, month, spent, cap, estimate, unpriced, reason)
+        allowed, reason = True, _room(spent_high, cap, estimate, prices.currency)
+    return Verdict(
+        allowed, name, month, spent, spent_high, cap, estimate, unpriced, reason
+    )

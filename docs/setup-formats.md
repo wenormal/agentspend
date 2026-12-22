@@ -41,7 +41,7 @@ add `ts` (ISO 8601 with a timezone) when you save it. The price in force at
 A `jsonl` line carries `agent`, `project` and `task_id` itself, and all three
 are required.
 
-For `openai` and `claude`, add a `metadata` object to the line with `agent`,
+For both response formats, add a `metadata` object to the line with `agent`,
 `project`, `task_id` and, if you like, `session_id`. A name that is not given
 becomes `unknown`. A line is rejected when `metadata` is no object or when
 `agent`, `project`, `task_id` or `session_id` in it is not text.

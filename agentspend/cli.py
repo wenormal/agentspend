@@ -40,7 +40,6 @@ from agentspend.types import LedgerError, RejectedLine
 EXIT_OK, EXIT_CHECK, EXIT_USAGE = 0, 1, 2
 EXIT_REFUSED = 1
 DEMO_CALLS = 4000
-_WARN_FROM = Decimal("0.8")
 _DEFAULT_BUDGETS_NAME = "budgets.yaml"
 _DEFAULT_PRICES_NAME = "prices.yaml"
 _NEXT_WIDTH = 60
@@ -326,7 +325,7 @@ def _check_notes(records_path: Path, answer: budget.Verdict) -> list[str]:
 @exact
 def _percent_used(spent: Decimal, cap: Decimal) -> Decimal | None:
     """The percent of the cap that is used, from the warning mark on."""
-    if spent < cap * _WARN_FROM:
+    if not budget.at_warning_mark(spent, cap):
         return None
     return (spent * 100 / cap).quantize(Decimal("0.1"), rounding=ROUND_DOWN)
 

@@ -25,6 +25,8 @@ _CAP = re.compile(r"[0-9]+(\.[0-9]+)?")
 _MONTH = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
 _CENT = Decimal("0.01")
 _FINE = Decimal("0.0001")
+# The share of a cap from which the cap is near.
+_NEAR = Decimal("0.8")
 # Decimals a yes may use to show that something is left.
 _PLACES = (2, 4, 6, 8, 10, 12)
 
@@ -56,6 +58,12 @@ class Unpriced:
     models: tuple[str, ...] = ()
 
 
+@exact
+def at_warning_mark(spent: Decimal, cap: Decimal) -> bool:
+    """True when spent is at 80 percent of the cap or more."""
+    return spent >= cap * _NEAR
+
+
 @dataclass(frozen=True)
 class Verdict:
     """allowed is True, False, or None when it cannot be decided.
@@ -78,6 +86,15 @@ class Verdict:
     unpriced: Unpriced
     reason: str
     others: tuple[tuple[str, int], ...] = ()
+
+    @property
+    def near_cap(self) -> bool:
+        """Allowed, and the higher spend is at the warning mark or over it."""
+        return (
+            self.allowed is True
+            and self.cap is not None
+            and at_warning_mark(self.spent_high, self.cap)
+        )
 
 
 def blank_name(label: str, name: str) -> str:
@@ -171,13 +188,13 @@ def parse_estimate(value: Any) -> Decimal:
 def parse_month(value: str | None) -> str:
     """value as YYYY-MM, or the current UTC month when it is None."""
     if value is None:
-        return _month_of(datetime.now(timezone.utc))
+        return month_of(datetime.now(timezone.utc))
     if not _MONTH.fullmatch(value):
         raise ValueError(f'bad month "{one_line(value)}". Use YYYY-MM.')
     return value
 
 
-def _month_of(ts: datetime) -> str:
+def month_of(ts: datetime) -> str:
     utc = ts.astimezone(timezone.utc)
     return f"{utc.year:04d}-{utc.month:02d}"
 
@@ -245,6 +262,99 @@ def _between(
     return f"Spend is between {lo:,f} and {hi:,f} of {c:,f} {currency}{call}."
 
 
+class Sums:
+    """The running spend of one name in one month.
+
+    others counts the records under names that differ from it only by case or
+    by blanks at their ends. Add to it under the money context.
+    """
+
+    def __init__(self) -> None:
+        self.spent = self.spent_high = Decimal(0)
+        self.count = self.unsplit = 0
+        self.models: set[str] = set()
+        self.others: dict[str, int] = {}
+
+    def add(self, low: Decimal, high: Decimal) -> None:
+        self.spent += low
+        self.spent_high += high
+        self.unsplit += low != high
+
+    def add_unpriced(self, model: str) -> None:
+        self.count += 1
+        self.models.add(model)
+
+    def add_other(self, name: str) -> None:
+        self.others[name] = self.others.get(name, 0) + 1
+
+    def verdict(
+        self, name: str, month: str, cap: Decimal, estimate: Decimal, currency: str
+    ) -> Verdict:
+        return decide(
+            name, month, cap, self.spent, self.spent_high,
+            Unpriced(self.count, tuple(sorted(self.models))), self.unsplit,
+            estimate, currency, tuple(sorted(self.others.items())),
+        )
+
+
+@exact
+def decide(
+    name: str,
+    month: str,
+    cap: Decimal,
+    spent: Decimal,
+    spent_high: Decimal,
+    unpriced: Unpriced,
+    unsplit: int,
+    estimate: Decimal,
+    currency: str,
+    others: tuple[tuple[str, int], ...] = (),
+) -> Verdict:
+    """The answer for a name with a cap, from the sums of its month.
+
+    In order: low spend at or over the cap is a no; any record with no price
+    means it cannot be decided; low spend plus estimate at or over the cap is a
+    no; high spend plus estimate at or over the cap cannot be decided; else
+    yes. unsplit is the number of records whose two costs differ.
+    """
+    count = unpriced.count
+    if spent >= cap:
+        allowed, reason = False, _refusal(spent, cap, estimate, currency)
+    elif count:
+        what = "record" if count == 1 else "records"
+        have = "has" if count == 1 else "have"
+        allowed = None
+        reason = (
+            f"{count:,} {what} of {name} in {month} {have} no price "
+            f"({', '.join(unpriced.models)}). Add a price row."
+        )
+    elif spent + estimate >= cap:
+        allowed, reason = False, _refusal(spent, cap, estimate, currency)
+    elif spent_high + estimate >= cap:
+        what = "record" if unsplit == 1 else "records"
+        does = "does" if unsplit == 1 else "do"
+        allowed = None
+        reason = (
+            f"{unsplit:,} {what} of {name} in {month} {does} not say which cache "
+            f"write price applies. {_between(spent, spent_high, cap, estimate, currency)}"
+        )
+    else:
+        allowed, reason = True, _room(spent_high, cap, estimate, currency)
+    return Verdict(
+        allowed, name, month, spent, spent_high, cap, estimate, unpriced,
+        one_line(reason), others,
+    )
+
+
+def same_currency(budgets: Budgets, prices: PriceTable) -> None:
+    """CurrencyError when the budgets and the prices differ in currency."""
+    if budgets.currency != prices.currency:
+        raise CurrencyError(
+            f"budgets are in {one_line(budgets.currency)} and prices in "
+            f"{one_line(prices.currency)}. Use one currency."
+        )
+
+
 @exact
 def check(
     records: Iterable[Record],
@@ -275,11 +385,7 @@ def check(
         raise ValueError(blank_name(kind, name))
     estimate = parse_estimate(estimate)
     month = parse_month(month)
-    if budgets.currency != prices.currency:
-        raise CurrencyError(
-            f"budgets are in {one_line(budgets.currency)} and prices in "
-            f"{one_line(prices.currency)}. Use one currency."
-        )
+    same_currency(budgets, prices)
     cap = budgets.caps.get((kind, name))
     if cap is None:
         close = sorted(
@@ -295,52 +401,19 @@ def check(
         return Verdict(True, name, month, None, None, None, estimate, Unpriced(),
                        f"no cap is set for {one_line(name)}")
 
-    spent = spent_high = Decimal(0)
-    count = unsplit = 0
-    models: set[str] = set()
-    others: dict[str, int] = {}
+    sums = Sums()
     for rec in records:
         own = getattr(rec, kind)
         if own != name:
-            if own.strip().casefold() == name.casefold() and _month_of(rec.ts) == month:
-                others[own] = others.get(own, 0) + 1
+            if own.strip().casefold() == name.casefold() and month_of(rec.ts) == month:
+                sums.add_other(own)
             continue
-        if _month_of(rec.ts) != month:
+        if month_of(rec.ts) != month:
             continue
         try:
             low, high = prices.cost_range(rec)
         except PriceError:
-            count += 1
-            models.add(rec.model)
+            sums.add_unpriced(rec.model)
         else:
-            spent += low
-            spent_high += high
-            unsplit += low != high
-
-    unpriced = Unpriced(count, tuple(sorted(models)))
-    if spent >= cap:
-        allowed, reason = False, _refusal(spent, cap, estimate, prices.currency)
-    elif count:
-        what = "record" if count == 1 else "records"
-        have = "has" if count == 1 else "have"
-        allowed = None
-        reason = one_line(
-            f"{count:,} {what} of {name} in {month} {have} no price "
-            f"({', '.join(unpriced.models)}). Add a price row."
-        )
-    elif spent + estimate >= cap:
-        allowed, reason = False, _refusal(spent, cap, estimate, prices.currency)
-    elif spent_high + estimate >= cap:
-        what = "record" if unsplit == 1 else "records"
-        does = "does" if unsplit == 1 else "do"
-        allowed = None
-        reason = one_line(
-            f"{unsplit:,} {what} of {name} in {month} {does} not say which cache "
-            f"write price applies. {_between(spent, spent_high, cap, estimate, prices.currency)}"
-        )
-    else:
-        allowed, reason = True, _room(spent_high, cap, estimate, prices.currency)
-    return Verdict(
-        allowed, name, month, spent, spent_high, cap, estimate, unpriced, one_line(reason),
-        tuple(sorted(others.items())),
-    )
+            sums.add(low, high)
+    return sums.verdict(name, month, cap, estimate, prices.currency)

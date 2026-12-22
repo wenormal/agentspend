@@ -11,7 +11,7 @@ from dataclasses import dataclass, fields, replace
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from agentspend.fmt import one_line
 from agentspend.money import check_amount, check_count, exact
@@ -39,6 +39,15 @@ class PriceRow:
     checked: date
     cache_write_1h_per_m: Decimal | None = None
     prompt_over: int | None = None
+
+
+class Quote(NamedTuple):
+    """What one record costs, and the row that priced it."""
+
+    cost: Decimal
+    low: Decimal
+    high: Decimal
+    row: PriceRow
 
 
 def _known_keys(data: dict, allowed: tuple[str, ...]) -> None:
@@ -215,44 +224,54 @@ class PriceTable:
         )
 
     @exact
-    def cost(self, record: Record) -> Decimal:
-        """Cost of one record. Raises PriceError when it cannot be priced.
+    def quote(self, record: Record) -> Quote:
+        """Cost, low and high cost, and price row of one record.
 
-        That is when no row applies, or when the record has one-hour cache
-        writes and the row has no one-hour price. A cache field that is None
-        was not reported and costs nothing. When the split of the cache writes
-        is None, all of them are priced at cache_write_per_m.
+        Raises PriceError when the record cannot be priced: no row applies, or
+        it has one-hour cache writes and the row has no one-hour price. A cache
+        field that is None was not reported and costs nothing. When the split
+        of the cache writes is None, cost has all of them at cache_write_per_m,
+        and low and high have them all at each of the two cache write prices.
         """
         row = self.row_for(record.model, record.ts, _prompt(record))
         if row is None:
             raise PriceError(record.model, record.ts)
-        total = record.input_tokens * row.input_per_m
-        total += record.output_tokens * row.output_per_m
+        base = record.input_tokens * row.input_per_m
+        base += record.output_tokens * row.output_per_m
         if record.cache_read_tokens is not None:
-            total += record.cache_read_tokens * row.cache_read_per_m
-        if record.cache_write_tokens is not None:
+            base += record.cache_read_tokens * row.cache_read_per_m
+        total = base
+        writes = record.cache_write_tokens
+        if writes is not None:
             one_hour = record.cache_write_1h_tokens or 0
-            total += (record.cache_write_tokens - one_hour) * row.cache_write_per_m
+            total += (writes - one_hour) * row.cache_write_per_m
             if one_hour:
                 if row.cache_write_1h_per_m is None:
                     raise PriceError(record.model, record.ts)
                 total += one_hour * row.cache_write_1h_per_m
-        return total / _MILLION
+        cost = low = high = total / _MILLION
+        if (
+            writes
+            and record.cache_write_1h_tokens is None
+            and row.cache_write_1h_per_m is not None
+            and row.cache_write_1h_per_m != row.cache_write_per_m
+        ):
+            other = (base + writes * row.cache_write_1h_per_m) / _MILLION
+            low, high = min(cost, other), max(cost, other)
+        return Quote(cost, low, high, row)
 
-    @exact
+    def cost(self, record: Record) -> Decimal:
+        """Cost of one record. Raises PriceError where quote does."""
+        return self.quote(record).cost
+
     def cost_range(self, record: Record) -> tuple[Decimal, Decimal]:
         """(low, high) cost of one record. Raises PriceError where cost does.
 
         The two are equal unless unsplit(record) is true. Then they are the
         cost with all cache writes at each of the two cache write prices.
         """
-        cost = self.cost(record)
-        if not self.unsplit(record):
-            return cost, cost
-        other = self.cost(
-            replace(record, cache_write_1h_tokens=record.cache_write_tokens)
-        )
-        return min(cost, other), max(cost, other)
+        quote = self.quote(record)
+        return quote.low, quote.high
 
     def unsplit(self, record: Record) -> bool:
         """True when the missing cache write split could change the cost.
@@ -260,12 +279,11 @@ class PriceTable:
         The record has cache writes, does not say how many were one-hour
         writes, and its row has a one-hour price that differs.
         """
-        if not record.cache_write_tokens or record.cache_write_1h_tokens is not None:
+        try:
+            quote = self.quote(record)
+        except PriceError:
             return False
-        row = self.row_for(record.model, record.ts, _prompt(record))
-        if row is None or row.cache_write_1h_per_m is None:
-            return False
-        return row.cache_write_1h_per_m != row.cache_write_per_m
+        return quote.low != quote.high
 
 
 def default_prices_path() -> Path:

@@ -32,7 +32,7 @@ def bullets(text, title):
 
 def test_results_rows_are_equal():
     assert readme_results() == quick_results()
-    assert len(readme_results()) == 2
+    assert len(readme_results()) == 3
 
 
 def test_every_number_matches():
@@ -49,7 +49,7 @@ def test_a_row_that_is_not_measured_says_when():
 
 
 def test_both_pages_say_when_and_on_what_it_was_measured():
-    line = re.compile(r"^Measured \d{4}-\d{2}-\d{2} on commit [0-9a-f]{7}\.$", re.M)
+    line = re.compile(r"^Measured \d{4}-\d{2}-\d{2} UTC on commit [0-9a-f]{7}\.$", re.M)
     assert line.findall(README) and line.findall(README) == line.findall(QUICK)
 
 
@@ -82,10 +82,43 @@ def test_the_arithmetic_check_adds_up():
     assert higher + lower == differ == compared - equal
 
 
+def test_each_check_row_has_the_right_share():
+    rows = {}
+    for label, result in readme_results().items():
+        found = re.fullmatch(r"([\d,]+) of ([\d,]+) costs equal \(([\d.]+)%\)", result)
+        if found:
+            equal, compared = (int(n.replace(",", "")) for n in found.groups()[:2])
+            assert f"{100 * equal / compared:.1f}" == found.group(3)
+            rows[label] = (equal, compared)
+    assert rows == {"Job totals": (1942, 2041), "Message by message": (53, 54)}
+
+
+def test_resumed_sessions_counted_as_misses():
+    found = re.search(
+        r"With the ([\d,]+) resumed sessions counted as misses it is "
+        r"([\d,]+) of ([\d,]+) \(([\d.]+)%\)", flat_results())
+    assert found
+    resumed, equal, compared = (int(n.replace(",", "")) for n in found.groups()[:3])
+    assert resumed == number(r"- ([\d,]+) were resumed sessions") == 115
+    assert (equal, compared) == (1942, 2041 + resumed)
+    assert f"{100 * equal / compared:.1f}" == found.group(4) == "90.1"
+
+
+def test_the_message_check_counts_agree():
+    drawn = number(r"([\d,]+) jobs were drawn")
+    assert drawn == number(r"of ([\d,]+) costs equal \(98\.1%\)") == 54
+    assert drawn <= number(r"([\d,]+) of [\d,]+ jobs had messages") == 482
+    assert "863 messages" in flat_results()
+    assert "863 recorded messages" in section(README, "Results")
+    assert "863 recorded messages" in section(README, "Maker support")
+
+
 def test_the_summary_quotes_the_same_left_out_counts():
     quick = " ".join(QUICK.split())
     assert "5,355 of the 7,396 jobs in the log were left out" in quick
     assert "(../README.md#results)" in quick
+    for figure in ("1,942 of 2,041", "1,942 of 2,156 (90.1%)", "53 of 54"):
+        assert figure in quick and figure in flat_results()
 
 
 def test_design_choices_are_the_same_bullets():

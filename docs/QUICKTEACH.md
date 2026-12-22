@@ -17,13 +17,15 @@ Adding it up by hand gives a number nobody can check.
 
 Same as the README Results table.
 
-Measured 2026-12-21 on commit 22bd939.
+Measured 2026-12-22 UTC on commit 1b86600.
 
-- Arithmetic check: 1,942 of 2,041 costs equal (95.1%)
+- Job totals: 1,942 of 2,041 costs equal (95.1%)
+- Message by message: 53 of 54 costs equal (98.1%)
 - 1,000,000-record ingest and report time: Not yet measured, planned for v0.3.0
 
-5,355 of the 7,396 jobs in the log were left out; the README
-[Results](../README.md#results) says why and what the number does not prove.
+5,355 of the 7,396 jobs in the log were left out. With the resumed
+sessions counted as misses, job totals is 1,942 of 2,156 (90.1%). The
+README [Results](../README.md#results) says how each check was done.
 
 ## 4. Choices and why
 
@@ -46,10 +48,22 @@ not measure quality, so it can point at a change but cannot prove the
 change is safe.
 
 How do you trust the numbers? Each total is computed from recorded tokens
-and a dated price file, and the report says when it is incomplete. In the
-arithmetic check, 1,942 of 2,041 recorded jobs got the same cost as the
-agent runner reported. The cause of the other 99 is not known. It is not
-a check against a bill.
+and a dated price file. The report says when a price is missing and, if it
+finds the ingest summary, when a line was rejected. Two checks compare this
+code with costs reported for recorded jobs.
+
+Job totals shows that for 1,942 of 2,041 jobs, pricing the token totals
+gives the reported cost. It does not cover the jobs left out. It took
+every cache write as a one-hour write, and the report does not do that
+when a log has no split.
+
+Message by message shows that the response reader and the prices together
+give the reported cost for 53 of 54 sampled jobs. It does not check the
+five-minute cache write price. Only jobs whose messages add up to the job
+totals were drawn, so it does not show that a log is complete.
+
+Neither is a check against a bill. The rows are private, and the cause of
+the misses is not known.
 
 ## 6. Next
 

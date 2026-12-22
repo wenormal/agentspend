@@ -4,6 +4,7 @@ import re
 import pytest
 
 from agentspend import cli
+from agentspend.synth import generate
 
 
 @pytest.fixture(scope="module")
@@ -26,8 +27,8 @@ def flat(text):
 def test_demo_writes_three_files(demo):
     out, _ = demo
     assert {p.name for p in out.iterdir()} == {
-        "records.jsonl", "prices.yaml", "ingest-summary.json"}
-    summary = json.loads((out / "ingest-summary.json").read_text())
+        "records.jsonl", "prices.yaml", "records.ingest-summary.json"}
+    summary = json.loads((out / "records.ingest-summary.json").read_text())
     assert summary["records_written"] == 4000
     assert summary["duplicates_dropped"] == 1 and summary["missing_call_id"] == 2
 
@@ -330,3 +331,15 @@ def test_budget_uncertain_cache_write_price(spend, tmp_path):
     assert spend([line], who=("--agent", "writer")) == error(
         "cannot decide: 1 record of writer in 2026-12 does not say which cache "
         "write price applies. Spend is between 0.53 and 0.83 of 0.60 USD.")
+
+
+def test_report_shows_the_counts_of_its_own_file(capsys, tmp_path):
+    line = generate(10)[0].to_json_line() + "\n"
+    (tmp_path / "a.in").write_text(line + "not json\n")
+    (tmp_path / "b.in").write_text(line)
+    for name in ("a", "b"):
+        assert cli.main(["ingest", str(tmp_path / f"{name}.in"), "--format", "jsonl",
+                         "-o", str(tmp_path / f"{name}.jsonl")]) == 0
+    capsys.readouterr()
+    assert cli.main(["report", str(tmp_path / "a.jsonl")]) == 0
+    assert "  rejected: 1" in capsys.readouterr().out

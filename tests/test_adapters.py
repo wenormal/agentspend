@@ -9,7 +9,7 @@ from agentspend import cli
 from agentspend.adapters import (
     OPENAI_MAKER, BadRecord, parse_claude, parse_jsonl, parse_openai,
 )
-from agentspend.ingest import SUMMARY_NAME, ingest, read_records
+from agentspend.ingest import IngestError, ingest, read_records, summary_path
 from agentspend.price import default_prices_path, load_prices
 from agentspend.types import PriceError
 
@@ -97,8 +97,8 @@ def test_openai_missing_usage_is_rejected(tmp_path):
     src = tmp_path / "in.jsonl"
     src.write_text(json.dumps(data) + "\n")
     out = tmp_path / "records.jsonl"
-    result = ingest(src, "openai", out)
-    assert result.rejected == 1
+    with pytest.raises(IngestError, match="1 line read, 1 rejected"):
+        ingest(src, "openai", out)
     line = json.loads((tmp_path / "records.rejects.jsonl").read_text())
     assert line["reason"] == "missing field: usage"
 
@@ -212,7 +212,7 @@ def test_claude_ingest_and_cost(tmp_path, capsys):
     out = tmp_path / "records.jsonl"
     assert cli.main(["ingest", str(src), "--format", "claude", "-o", str(out)]) == 0
     assert "unpriced_models: 1 (claude-opus-5-6 (batch), 1 record)" in capsys.readouterr().out
-    summary = json.loads((tmp_path / SUMMARY_NAME).read_text())
+    summary = json.loads(summary_path(tmp_path / "records.jsonl").read_text())
     # The last line repeats the first id: the first is kept, one is counted.
     assert (summary["records_written"], summary["rejected"]) == (4, 0)
     assert summary["duplicates_dropped"] == 1
@@ -229,3 +229,29 @@ def test_claude_ingest_and_cost(tmp_path, capsys):
     assert table.cost(no_cache) == Decimal("0.0044")
     with pytest.raises(PriceError):
         table.cost(batch)
+
+
+def claude_line(**over):
+    return {"ts": "2026-12-21T09:15:00Z", "model": "m1",
+            "usage": {"input_tokens": 1, "output_tokens": 1}, **over}
+
+
+@pytest.mark.parametrize("key", ["agent", "project"])
+@pytest.mark.parametrize("value", [7, ["a"], {"name": "a"}, False])
+def test_spender_name_that_is_not_text_is_rejected(key, value):
+    with pytest.raises(BadRecord, match=f"metadata.{key} must be text"):
+        parse_claude(claude_line(metadata={key: value}))
+
+
+@pytest.mark.parametrize("key", ["service_tier", "speed", "inference_geo"])
+def test_empty_price_note_is_rejected(key):
+    usage = {"input_tokens": 1, "output_tokens": 1, key: ""}
+    with pytest.raises(BadRecord, match=f"usage.{key} is empty"):
+        parse_claude(claude_line(usage=usage))
+
+
+def test_generic_example_in_the_setup_page_prices_itself():
+    page = (Path(__file__).parent.parent / "docs" / "setup-formats.md").read_text()
+    line = next(x for x in page.splitlines() if x.startswith('{"call_id"'))
+    rec = parse_jsonl(json.loads(line))
+    assert load_prices(default_prices_path()).cost(rec)

@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, fields
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
+
+
+_DIGITS = re.compile(r"[0-9]+")
 
 
 def _parse_ts(value: Any) -> datetime:
@@ -22,7 +26,10 @@ def _parse_ts(value: Any) -> datetime:
         raise ValueError(f"ts must be an ISO 8601 string, got {type(value).__name__}")
     if dt.tzinfo is None:
         raise ValueError("ts has no timezone; UTC is required")
-    return dt.astimezone(timezone.utc)
+    try:
+        return dt.astimezone(timezone.utc)
+    except OverflowError:
+        raise ValueError("ts is outside the calendar") from None
 
 
 def _format_ts(dt: datetime) -> str:
@@ -38,10 +45,12 @@ def _opt_int(value: Any, name: str) -> int | None:
 def _req_int(value: Any, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, str)):
         raise ValueError(f"{name} must be an integer")
+    if isinstance(value, str) and not _DIGITS.fullmatch(value):
+        raise ValueError(f"{name} must be plain digits")
     try:
         return int(value)
     except ValueError:
-        raise ValueError(f"{name} must be an integer") from None
+        raise ValueError(f"{name} is a number too long to read") from None
 
 
 def _opt_decimal(value: Any, name: str) -> Decimal | None:
@@ -201,7 +210,7 @@ class LedgerError(Exception):
 
 @dataclass
 class IngestResult:
-    """Outcome of one ingest run; written as ingest-summary.json."""
+    """Outcome of one ingest run; written into the ingest summary file."""
 
     records_written: int
     rejected: int

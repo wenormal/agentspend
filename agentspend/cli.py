@@ -4,6 +4,8 @@ Results go to stdout. Errors and warnings go to stderr, each line starting
 ``agentspend:``. Exit codes: 0 ok, 1 a check failed or an internal error,
 2 usage or configuration error.
 
+``ingest`` exits 2 for every error, also when it keeps no record.
+
 ``budget check`` differs: 0 allowed, 1 refused, 2 cannot decide, a usage
 error or an internal error. See docs/budgets.md.
 """
@@ -11,9 +13,12 @@ error or an internal error. See docs/budgets.md.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.resources
-import json
+import shlex
+import signal
 import sys
+import threading
 from datetime import date
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
@@ -21,7 +26,9 @@ from typing import Sequence
 
 from agentspend import __version__, budget, report
 from agentspend.adapters import ADAPTERS
-from agentspend.ingest import SUMMARY_NAME, ingest, read_records, summary_lines
+from agentspend.ingest import (
+    IngestError, ingest, read_records, read_summary, summary_lines,
+)
 from agentspend.ledger import Ledger
 from agentspend.price import PriceFileError, PriceTable, load_prices
 from agentspend.synth import DEMO_PRICES, generate
@@ -119,12 +126,32 @@ def _parse_date(text: str | None) -> date | None:
         raise CliError(f'bad date "{text}". Use YYYY-MM-DD.') from None
 
 
-def _read_ingest_summary(records_path: Path) -> dict | None:
+@contextlib.contextmanager
+def _stop_cleanly():
+    """Make SIGTERM an exception, so ingest can take its temporary files away."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(signum, frame):
+        raise SystemExit(128 + signum)
+
+    old = signal.signal(signal.SIGTERM, stop)
     try:
-        data = json.loads((records_path.parent / SUMMARY_NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL if old is None else old)
+
+
+def _clean_command(records_path: Path) -> str:
+    """The ingest command that writes a clean copy under an unused name."""
+    out = records_path.with_name(f"{records_path.stem}-clean.jsonl")
+    n = 2
+    while out.exists():
+        out = records_path.with_name(f"{records_path.stem}-clean-{n}.jsonl")
+        n += 1
+    return (f"agentspend ingest {shlex.quote(str(records_path))} --format jsonl "
+            f"-o {shlex.quote(str(out))}")
 
 
 def _cmd_ingest(args: argparse.Namespace) -> int:
@@ -134,7 +161,10 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
         raise CliError(f"input not found: {args.input}")
     table, _ = _load_prices(args.prices)
     try:
-        ingest(args.input, args.format, args.out, prices=table)
+        with _stop_cleanly():
+            ingest(args.input, args.format, args.out, prices=table)
+    except IngestError as exc:
+        raise CliError(budget.one_line(str(exc))) from None
     except LedgerError as exc:
         raise CliError(f"cannot read input: {exc}. Check the file.", EXIT_USAGE)
     except OSError as exc:
@@ -151,8 +181,9 @@ def _print_report(
         records = list(read_records(records_path))
     except RejectedLine as exc:
         raise CliError(
-            f"{records_path.name} is not a clean records file ({exc}). "
-            "Run agentspend ingest to make one."
+            f"{records_path.name} is not a clean records file "
+            f"({budget.one_line(str(exc))}). Run ingest with another output name: "
+            f"{_clean_command(records_path)}"
         )
     except LedgerError as exc:
         raise CliError(f"cannot read ledger: {exc}. Check the file.")
@@ -161,7 +192,7 @@ def _print_report(
         summary,
         ledger_name=records_path.name,
         prices_name=prices_name,
-        ingest=_read_ingest_summary(records_path),
+        ingest=read_summary(records_path),
         limit=limit,
         show_table=show_table,
     )
@@ -280,4 +311,5 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"agentspend: error: internal error: {type(exc).__name__}: {exc}",
               file=sys.stderr)
         # For a budget check 1 means refused, and a crash is not a decision.
-        return EXIT_USAGE if getattr(args, "command", None) == "budget" else EXIT_CHECK
+        failed = getattr(args, "command", None) in ("budget", "ingest")
+        return EXIT_USAGE if failed else EXIT_CHECK

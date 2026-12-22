@@ -134,3 +134,13 @@ def test_bad_one_hour_count_is_refused(write, part):
 def test_bad_split_is_refused_when_built_in_code(write, part):
     with pytest.raises(ValueError):
         make(cache_write_tokens=write, cache_write_1h_tokens=part)
+
+
+@pytest.mark.parametrize("text", ["1_000", " 5", "+5", "-5", "1.0", "٥", ""])
+def test_token_count_as_text_must_be_plain_digits(text):
+    data = make().to_dict()
+    data["input_tokens"] = text
+    with pytest.raises(ValueError, match="input_tokens must be plain digits"):
+        Record.from_dict(data)
+    data["input_tokens"] = "1000"
+    assert Record.from_dict(data).input_tokens == 1000

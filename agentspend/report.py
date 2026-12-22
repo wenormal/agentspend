@@ -382,7 +382,7 @@ def render(
 ) -> list[str]:
     """The lines of the report: overview, data checks, the by table, footer.
 
-    ingest is the parsed ingest-summary.json, or None when it is not beside
+    ingest is the parsed ingest summary, or None when it is not beside
     the records file. limit None means DEFAULT_LIMIT, except by day (all days).
     """
     if limit is None and s.by != "day":

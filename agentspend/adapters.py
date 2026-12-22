@@ -58,7 +58,10 @@ def parse_ts(value: Any) -> datetime:
         raise BadRecord(f"bad timestamp: {value}") from None
     if dt.tzinfo is None:
         raise BadRecord("timestamp has no timezone")
-    return dt.astimezone(timezone.utc)
+    try:
+        return dt.astimezone(timezone.utc)
+    except OverflowError:
+        raise BadRecord("time is outside the calendar") from None
 
 
 def _require_object(obj: Any) -> dict:
@@ -96,8 +99,13 @@ def parse_jsonl(obj: Any, context: Mapping[str, str] | None = None) -> Record:
 
 def _meta(obj: dict, context: Mapping[str, str], key: str) -> str | None:
     meta = obj.get("metadata")
-    if isinstance(meta, dict) and isinstance(meta.get(key), str) and meta[key]:
-        return meta[key]
+    if isinstance(meta, dict):
+        value = meta.get(key)
+        if isinstance(value, str) and value:
+            return value
+        # A spender's name is never swapped for another without saying so.
+        if key in ("agent", "project") and not isinstance(value, (str, type(None))):
+            raise BadRecord(f"bad value: metadata.{key} must be text")
     return context.get(key)
 
 
@@ -116,7 +124,9 @@ def parse_openai(obj: Any, context: Mapping[str, str] | None = None) -> Record:
         try:
             ts = datetime.fromtimestamp(created, tz=timezone.utc)
         except (OverflowError, OSError, ValueError):
-            raise BadRecord(f"bad timestamp: {created}") from None
+            if created != created:  # not a number
+                raise BadRecord(f"bad timestamp: {created}") from None
+            raise BadRecord("time is outside the calendar") from None
     else:
         ts = parse_ts(created)
 
@@ -172,6 +182,10 @@ def _count(data: dict, key: str, name: str) -> int | None:
 
 def _not_list_price(usage: dict) -> list[str]:
     """What the usage block says about a price other than the list price."""
+    for key in ("service_tier", "speed", "inference_geo"):
+        value = usage.get(key)
+        if isinstance(value, str) and not value.strip():
+            raise BadRecord(f"bad value: usage.{key} is empty")
     what = [
         str(usage[key]) for key in ("service_tier", "speed")
         if usage.get(key) not in (None, "standard")

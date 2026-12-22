@@ -2,7 +2,8 @@
 
 `agentspend ingest` reads three formats. Pick one with `--format`. Each file
 holds one JSON object per line, UTF-8. A folder of `.jsonl` or `.json` files
-works too, one object per line in each. A line that cannot be read goes to a
+works too, one object per line in each; the rejects files and summaries of
+ingest in it are skipped. A line that cannot be read goes to a
 rejects file with its line number and reason. A line with the same id as an
 earlier one is counted as a duplicate and dropped.
 
@@ -17,7 +18,7 @@ agentspend report records.jsonl --by model
 [record-format.md](record-format.md).
 
 ```json
-{"call_id": "call-0001", "ts": "2026-12-21T09:15:00Z", "agent": "planner", "project": "docs-site", "task_id": "task-0001", "maker": "example-maker", "model": "demo-large", "input_tokens": 1200, "output_tokens": 300, "cache_read_tokens": 500, "cache_write_tokens": 0}
+{"call_id": "call-0001", "ts": "2026-12-21T09:15:00Z", "agent": "planner", "project": "docs-site", "task_id": "task-0001", "maker": "claude", "model": "claude-sonnet-5-6", "input_tokens": 1200, "output_tokens": 300, "cache_read_tokens": 500, "cache_write_tokens": 0}
 ```
 
 `openai` is a response body from an OpenAI-compatible chat API.
@@ -41,7 +42,8 @@ are required.
 
 For `openai` and `claude`, add a `metadata` object to the line with `agent`,
 `project`, `task_id` and, if you like, `session_id`. A name that is not given
-becomes `unknown`.
+becomes `unknown`. A line whose `agent` or `project` is there and is not text
+is rejected.
 
 ## Fields that may be missing
 
@@ -61,7 +63,10 @@ becomes `unknown`.
 
 A `claude` line is also rejected when the two parts of `cache_creation` do not
 add up to `cache_creation_input_tokens`, when a part is above that total or
-has no total, or when `type` is there and is not `message`.
+has no total, when `type` is there and is not `message`, or when
+`service_tier`, `speed` or `inference_geo` is empty text.
+
+A token count in a `jsonl` line that is given as text must be plain digits.
 
 ## Calls at another price
 
@@ -96,6 +101,21 @@ still need. Pass it to both commands:
 agentspend ingest responses.jsonl --format claude -o records.jsonl --prices prices.yaml
 agentspend report records.jsonl --by model --prices prices.yaml
 ```
+
+## What ingest writes
+
+With `-o records.jsonl`, in the folder of that file:
+
+- `records.jsonl`: the records that were kept.
+- `records.rejects.jsonl`: the rejected lines. It is there only when a line
+  was rejected; one left by an earlier run is removed.
+- `records.ingest-summary.json`: the counts of this run. The report reads it.
+
+The files are whole or not there. Each is written under a temporary name and
+renamed at the end, the summary last. A run that ends early leaves what stood
+there before. A run that keeps no record is an error: it writes the rejects
+file, if any line was rejected, and leaves the records file alone. Ingest will
+not write over its input or into the input folder.
 
 ## Not read
 

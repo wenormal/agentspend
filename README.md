@@ -138,9 +138,9 @@ usage records  one JSON line per model call, any adapter
      v
 price table    dated rows; an unknown model is an error
      |
-     +--> report        totals by agent, project, model, day, task
+     +--> report        totals by agent, project and more
      |
-     +--> budget check  monthly caps: yes, no or cannot decide
+     +--> budget check  monthly cap: yes, no, cannot decide
 ```
 
 ## Design choices

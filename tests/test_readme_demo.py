@@ -91,4 +91,4 @@ def test_the_printed_next_command_shows_the_same_total(tmp_path):
         cwd=tmp_path, env=env, capture_output=True, text=True,
     )
     assert run.returncode == 0, run.stderr
-    assert total(run.stdout) == total(demo) == "82.00 USD"
+    assert total(run.stdout) == total(demo) == "81.48 USD"

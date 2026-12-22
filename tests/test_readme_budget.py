@@ -45,6 +45,10 @@ def test_the_budget_example_on_demo_records(tmp_path):
     # A cap below what the demo planner spends in November.
     run = ask("2026-11", budgets.replace('"50.00"', '"0.01"'))
     assert run.returncode == refused and run.stdout.startswith("refused: planner")
-    # The demo has a model with no price, so November cannot be decided.
+    # The demo planner calls only priced models, so November can be decided.
     run = ask("2026-11")
+    assert run.returncode == allowed and run.stdout.startswith("allowed: planner")
+    # The demo reviewer calls a model with no price, so it cannot be.
+    args[args.index("planner")] = "reviewer"
+    run = ask("2026-11", budgets.replace("planner", "reviewer"))
     assert run.returncode == undecided and "cannot decide" in run.stderr

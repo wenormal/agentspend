@@ -37,32 +37,33 @@ Measured 2026-12-22 UTC on commit 2a17163.
 Agent spend report
 Period:         2026-10-01 to 2026-11-29 (UTC)
 Records:        4,000
-Total spend:    82.00 USD (incomplete: 1 model has no price)
-Cache hit rate: 22.1% (cache read / (input + cache read + cache write))
-Cost per task:  0.1317 USD (mean over 456 fully priced tasks)
-Newest record:  2026-11-29 23:43 UTC
+Total spend:    81.48 USD (incomplete: 1 model has no price)
+Cache hit rate: 22.4% (cache read / (input + cache read + cache write))
+Cost per task:  0.1253 USD (mean over 520 fully priced tasks)
+Newest record:  2026-11-29 23:54 UTC
 
 Data checks
   missing_call_id: 2
     (counted in totals, cannot be checked for duplicates)
   unpriced_models: 1
-    (demo-x, 243 records; their cost is not in the total)
+    (demo-x, 161 records; their cost is not in the total)
   duplicates_dropped: 1
   rejected: 0
 
 Spend by agent (USD)
   Agent       Spend   Share  Records
-  reviewer    37.54   45.8%    1,193
-  planner     35.26   43.0%      772
-  triage       5.25    6.4%    1,208
-  summariser   3.95    4.8%      827
-  Total       82.00  100.0%    4,000
+  reviewer    36.67   45.0%    1,179
+  planner     35.83   44.0%      786
+  triage       5.21    6.4%    1,239
+  summariser   3.77    4.6%      796
+  Total       81.48  100.0%    4,000
 
 Computed from recorded tokens and prices.yaml (checked 2026-12-01).
 Not a bill.
 Every record in this report is synthetic demo data.
 
 Wrote agentspend-demo/records.jsonl (4,000 synthetic records).
+Wrote agentspend-demo/dashboard.html (open it in a browser).
 Next: agentspend report agentspend-demo/records.jsonl \
   --prices agentspend-demo/prices.yaml --by model
 ```

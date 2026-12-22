@@ -40,7 +40,7 @@ from agentspend.ledger import Ledger
 from agentspend.price import (
     PriceFileError, PriceTable, default_prices_path, load_prices,
 )
-from agentspend.synth import DEMO_PRICES, generate
+from agentspend.synth import DEMO_BUDGETS, DEMO_PRICES, generate
 from agentspend.types import LedgerError, RejectedLine
 
 EXIT_OK, EXIT_CHECK, EXIT_USAGE = 0, 1, 2
@@ -64,6 +64,9 @@ class _Parser(argparse.ArgumentParser):
         text = message if message.endswith(".") else message + "."
         print(f"agentspend: error: {one_line(text)} Run agentspend --help.", file=sys.stderr)
         raise SystemExit(EXIT_USAGE)
+
+
+_STALE_AFTER = "7"
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -100,7 +103,7 @@ def _build_parser() -> argparse.ArgumentParser:
     h.add_argument("--until", metavar="YYYY-MM-DD", help="last day, inclusive, UTC")
     h.add_argument("--as-of", metavar="TIME",
                    help="report time as YYYY-MM-DDTHH:MM:SSZ (default: now)")
-    h.add_argument("--stale-after", default="7", metavar="DAYS",
+    h.add_argument("--stale-after", default=_STALE_AFTER, metavar="DAYS",
                    help="age of the newest record that is warned about (default: 7)")
 
     d = sub.add_parser("demo", help="write synthetic data and print its report")
@@ -291,16 +294,46 @@ def _next_command(records: Path, prices: Path) -> list[str]:
     return lines
 
 
+_DEMO_AS_OF = "2026-11-30T09:00:00Z"
+_DEMO_PRICES_HEAD = "# Synthetic prices for the demo. Not real list prices."
+_DEMO_BUDGETS_HEAD = "# Synthetic caps for the demo."
+_DEMO_BUDGETS_NAME = "budgets.yaml"
+_DEMO_PAGE_NAME = "dashboard.html"
+
+
+def _check_demo_folder(out: Path) -> None:
+    """Refuse a folder that has files of these names which are not the demo's.
+
+    The first line of the demo's price file tells its folder apart.
+    """
+    names = ("records.jsonl", _DEFAULT_PRICES_NAME, _DEMO_BUDGETS_NAME, _DEMO_PAGE_NAME)
+    if not any(os.path.lexists(out / name) for name in names):
+        return
+    prices, head = out / _DEFAULT_PRICES_NAME, _DEMO_PRICES_HEAD.encode()
+    with contextlib.suppress(OSError):
+        if prices.is_file():
+            with open(prices, "rb") as handle:
+                if handle.read(len(head)) == head:
+                    return
+    raise CliError(
+        f"{one_line(str(out))} holds files that are not from the demo. "
+        "Give --out another folder."
+    )
+
+
 def _cmd_demo(args: argparse.Namespace) -> int:
     import yaml
 
     out = Path(args.out)
     records_path = out / "records.jsonl"
     raw = out / "demo-source.jsonl"
+    caps_path = out / _DEMO_BUDGETS_NAME
+    page_path = out / _DEMO_PAGE_NAME
+    _check_demo_folder(out)
     try:
         out.mkdir(parents=True, exist_ok=True)
         (out / _DEFAULT_PRICES_NAME).write_text(
-            "# Synthetic prices for the demo. Not real list prices.\n"
+            _DEMO_PRICES_HEAD + "\n"
             + yaml.safe_dump(DEMO_PRICES, sort_keys=False),
             encoding="utf-8",
         )
@@ -310,13 +343,25 @@ def _cmd_demo(args: argparse.Namespace) -> int:
         raw.write_text("".join(r.to_json_line() + "\n" for r in recs), encoding="utf-8")
         table, name = _load_prices(str(out / _DEFAULT_PRICES_NAME))
         result = ingest(raw, "jsonl", records_path, prices=table)
+        caps_path.write_text(
+            _DEMO_BUDGETS_HEAD + "\n"
+            + yaml.safe_dump(DEMO_BUDGETS, sort_keys=False),
+            encoding="utf-8",
+        )
     except OSError as exc:
         raise CliError(f"cannot write {exc.filename or out}: {exc.strerror or exc}")
     finally:
         raw.unlink(missing_ok=True)
+    _check_out(page_path, records_path, [out / _DEFAULT_PRICES_NAME, caps_path])
+    _write_page(
+        records_path, page_path, table, name, _load_budgets(str(caps_path)),
+        as_of=_as_of(_DEMO_AS_OF), as_of_given=True,
+        stale_after=_days(_STALE_AFTER),
+    )
     _print_report(records_path, "agent", None, None, None, table, name)
     print()
     print(f"Wrote {records_path} ({result.records_written:,} synthetic records).")
+    print(f"Wrote {page_path} (open it in a browser).")
     print("\n".join(_next_command(records_path, out / _DEFAULT_PRICES_NAME)))
     return EXIT_OK
 
@@ -363,6 +408,36 @@ def _check_out(out: Path, records: Path, inputs: Sequence[Path]) -> None:
         raise CliError(f"cannot write {out}: not a plain file")
 
 
+def _write_page(
+    records_path: Path, out: Path, table: PriceTable, prices_name: str,
+    budgets: budget.Budgets | None, *, as_of: datetime, as_of_given: bool,
+    stale_after: int, since: date | None = None, until: date | None = None,
+) -> report.Collected:
+    """Write the page of a records file to out. Return what was read for it."""
+    try:
+        with _reading(records_path):
+            collected = report.collect(
+                read_records(records_path), table, since, until, budgets=budgets
+            )
+    except budget.CurrencyError as exc:
+        raise CliError(str(exc)) from None
+    text = render_html(
+        collected, ledger_name=records_path.name, prices_name=prices_name,
+        ingest=read_summary(records_path), as_of=as_of, as_of_given=as_of_given,
+        stale_after=stale_after, budgets_given=budgets is not None,
+    )
+    page = _Staged(out)
+    try:
+        page.write(text)
+        page.close()
+        page.commit()
+    except OSError as exc:
+        raise CliError(f"cannot write {out}: {exc.strerror or exc}") from None
+    finally:
+        page.discard()
+    return collected
+
+
 def _cmd_html(args: argparse.Namespace) -> int:
     path = Path(args.records)
     if not path.is_file():
@@ -381,27 +456,11 @@ def _cmd_html(args: argparse.Namespace) -> int:
     if args.budgets is not None:
         inputs.append(Path(args.budgets))
     _check_out(out, path, inputs)
-    try:
-        with _reading(path):
-            collected = report.collect(
-                read_records(path), table, since, until, budgets=budgets
-            )
-    except budget.CurrencyError as exc:
-        raise CliError(str(exc)) from None
-    text = render_html(
-        collected, ledger_name=path.name, prices_name=prices_name,
-        ingest=read_summary(path), as_of=as_of, as_of_given=args.as_of is not None,
-        stale_after=stale_after, budgets_given=budgets is not None,
+    collected = _write_page(
+        path, out, table, prices_name, budgets, as_of=as_of,
+        as_of_given=args.as_of is not None, stale_after=stale_after,
+        since=since, until=until,
     )
-    page = _Staged(out)
-    try:
-        page.write(text)
-        page.close()
-        page.commit()
-    except OSError as exc:
-        raise CliError(f"cannot write {out}: {exc.strerror or exc}") from None
-    finally:
-        page.discard()
     s = collected.summary("agent")
     held = fmt.plural(s.records, "record", "records")
     if s.ledger_records:

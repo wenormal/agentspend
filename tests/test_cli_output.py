@@ -24,10 +24,13 @@ def flat(text):
     return " ".join(text.split())
 
 
-def test_demo_writes_three_files(demo):
+def test_demo_writes_five_files(demo):
     out, _ = demo
     assert {p.name for p in out.iterdir()} == {
-        "records.jsonl", "prices.yaml", "records.ingest-summary.json"}
+        "records.jsonl", "prices.yaml", "records.ingest-summary.json",
+        "budgets.yaml", "dashboard.html"}
+    assert (out / "budgets.yaml").read_text().startswith(
+        "# Synthetic caps for the demo.\n")
     summary = json.loads((out / "records.ingest-summary.json").read_text())
     assert summary["records_written"] == 4000
     assert summary["duplicates_dropped"] == 1 and summary["missing_call_id"] == 2
@@ -96,12 +99,12 @@ def test_demo_ends_with_synthetic_footer_and_closing_lines(demo):
     lines = text.rstrip("\n").splitlines()
     at = next(i for i, line in enumerate(lines) if line.startswith("Next: "))
     lines, command = lines[:at + 1], lines[at:]
-    assert lines[-2].startswith("Wrote ")
-    assert lines[-2] == f"Wrote {out / 'records.jsonl'} (4,000 synthetic records)."
+    assert lines[-3] == f"Wrote {out / 'records.jsonl'} (4,000 synthetic records)."
+    assert lines[-2] == f"Wrote {out / 'dashboard.html'} (open it in a browser)."
     assert " ".join(part.rstrip(" \\").strip() for part in command) == (
         f"Next: agentspend report {out / 'records.jsonl'} "
         f"--prices {out / 'prices.yaml'} --by model")
-    footer = flat("\n".join(lines[:-3]))
+    footer = flat("\n".join(lines[:-4]))
     assert footer.endswith(
         "Computed from recorded tokens and prices.yaml (checked 2026-12-01). "
         "Not a bill. Every record in this report is synthetic demo data.")
@@ -408,3 +411,45 @@ def test_rejected_lines_show_in_the_total_and_in_a_check(spend, capsys, tmp_path
     assert got.out.startswith("allowed: planner")
     assert got.err == ("agentspend: warning: 1 line was rejected at ingest and is "
                        "not counted. See out.rejects.jsonl\n")
+
+
+def files(folder):
+    return {p.name: p.read_bytes() for p in folder.iterdir()}
+
+
+def test_demo_page_is_that_of_the_html_command(demo, tmp_path, capsys):
+    out, _ = demo
+    page = tmp_path / "page.html"
+    assert cli.main([
+        "html", str(out / "records.jsonl"), "--prices", str(out / "prices.yaml"),
+        "--budgets", str(out / "budgets.yaml"), "--as-of", "2026-11-30T09:00:00Z",
+        "-o", str(page),
+    ]) == 0
+    assert page.read_bytes() == (out / "dashboard.html").read_bytes()
+
+
+def test_demo_runs_again_over_its_own_folder(tmp_path, capsys):
+    out = tmp_path / "d"
+    assert cli.main(["demo", "--out", str(out)]) == 0
+    first, said = files(out), capsys.readouterr().out
+    assert cli.main(["demo", "--out", str(out)]) == 0
+    assert files(out) == first and capsys.readouterr().out == said
+    # A folder of the last version has no caps and no page.
+    (out / "budgets.yaml").unlink()
+    (out / "dashboard.html").unlink()
+    assert cli.main(["demo", "--out", str(out)]) == 0
+    assert files(out) == first
+
+
+@pytest.mark.parametrize("name", [
+    "records.jsonl", "prices.yaml", "budgets.yaml", "dashboard.html",
+])
+def test_demo_leaves_other_files_alone(tmp_path, capsys, name):
+    (tmp_path / name).write_text("mine\n")
+    assert cli.main(["demo", "--out", str(tmp_path)]) == 2
+    said = capsys.readouterr()
+    assert said.out == ""
+    assert said.err == (
+        f"agentspend: error: {tmp_path} holds files that are not from the demo. "
+        "Give --out another folder.\n")
+    assert files(tmp_path) == {name: b"mine\n"}

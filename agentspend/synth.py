@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import random
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from agentspend.types import Record
@@ -20,6 +20,14 @@ MAKER = "demo"
 DAYS = 60
 START = datetime(2026, 10, 1, tzinfo=timezone.utc)
 CALLS_PER_TASK = 6
+# Every day is as likely as any other, except a Sunday with no calls and a
+# Thursday with about three times as many.
+QUIET_DAY = date(2026, 11, 8)
+BUSY_DAY = date(2026, 11, 12)
+_DAY_WEIGHTS = tuple(
+    {QUIET_DAY: 0, BUSY_DAY: 3}.get(START.date() + timedelta(days=i), 1)
+    for i in range(DAYS)
+)
 
 # Price file shape: per-million-token prices as strings, dated rows. demo-large
 # changes price on 2026-11-01, inside the demo period. demo-x has no row.
@@ -62,11 +70,23 @@ DEMO_PRICES: dict[str, Any] = {
     ],
 }
 
+# Monthly caps, chosen from the spend of 2026-11 so that each state of a cap
+# shows once: at cap, cannot decide, near cap and under cap.
+DEMO_BUDGETS: dict[str, Any] = {
+    "currency": "USD",
+    "budgets": [
+        {"agent": "reviewer", "monthly_cap": "15.00"},
+        {"project": "docs-site", "monthly_cap": "20.00"},
+        {"agent": "planner", "monthly_cap": "17.00"},
+        {"agent": "triage", "monthly_cap": "5.00"},
+    ],
+}
+
 # Which model each agent tends to call: (model, weight).
 _MODEL_MIX = {
-    "planner": (("demo-large", 80), ("demo-small", 18), (UNPRICED_MODEL, 2)),
+    "planner": (("demo-large", 82), ("demo-small", 18)),
     "reviewer": (("demo-large", 55), ("demo-small", 40), (UNPRICED_MODEL, 5)),
-    "triage": (("demo-small", 90), ("demo-large", 4), (UNPRICED_MODEL, 6)),
+    "triage": (("demo-small", 96), ("demo-large", 4)),
     "summariser": (("demo-small", 85), ("demo-large", 5), (UNPRICED_MODEL, 10)),
 }
 _AGENT_WEIGHTS = (20, 30, 30, 20)
@@ -87,8 +107,8 @@ def generate(n: int = 4000, seed: int = 7) -> list[Record]:
     if n < 10:
         raise ValueError("n must be at least 10")
     rng = random.Random(seed)
-    span = DAYS * 86400
-    offsets = sorted(rng.randrange(span) for _ in range(n))
+    days = rng.choices(range(DAYS), weights=_DAY_WEIGHTS, k=n)
+    offsets = sorted(day * 86400 + rng.randrange(86400) for day in days)
 
     task_project: dict[int, str] = {}
     records = []
@@ -102,9 +122,12 @@ def generate(n: int = 4000, seed: int = 7) -> list[Record]:
 
     if not any(r.model == UNPRICED_MODEL for r in records):
         j = rng.randrange(n)
+        agent = records[j].agent
+        if all(model != UNPRICED_MODEL for model, _ in _MODEL_MIX[agent]):
+            agent = "reviewer"
         records[j] = _record(
             rng, j, offsets[j], j // CALLS_PER_TASK + 1,
-            records[j].project, records[j].agent, UNPRICED_MODEL,
+            records[j].project, agent, UNPRICED_MODEL,
         )
 
     picks = rng.sample(range(n), 4)

@@ -304,7 +304,7 @@ def _cards(s: report.Summary, rejected: int, caps: list, month: str) -> str:
 
 
 _STATUS = (
-    ("at", "At cap: new calls are blocked"),
+    ("at", "At cap: new calls are refused"),
     ("cannot", "Cannot decide"),
     ("near", "Near cap"),
     ("under", "Under cap"),

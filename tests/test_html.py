@@ -34,7 +34,7 @@ PRICE_TEXT = (
 START = datetime(2026, 10, 1, tzinfo=timezone.utc)
 AS_OF = "2026-12-31T00:00:00Z"
 CODES = {
-    "At cap: new calls are blocked": 1, "Cannot decide": 2,
+    "At cap: new calls are refused": 1, "Cannot decide": 2,
     "Near cap": 0, "Under cap": 0,
 }
 

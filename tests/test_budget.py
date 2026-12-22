@@ -216,6 +216,13 @@ def test_an_unsplit_write_that_decides_the_answer_cannot_be_decided():
         "applies. Spend is between 0.53 and 0.83 of 0.60 USD.")
 
 
+def test_the_undecided_line_names_the_estimate():
+    v = ask_split("0.60", estimate="0.05")
+    assert v.allowed is None
+    assert v.reason.endswith(
+        "Spend is between 0.53 and 0.83 of 0.60 USD, this call 0.05.")
+
+
 def test_allowed_shows_the_high_figure():
     v = ask_split("0.90")
     assert v.allowed is True and v.spent == Decimal("0.524")

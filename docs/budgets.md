@@ -51,7 +51,7 @@ answers, the check says it cannot decide. A refusal holds at the lower price
 too, and its line shows the lower figure.
 
 ```text
-agentspend: error: cannot decide: 1 record of writer in 2026-12 does not say which cache write price applies. Spend is between 0.53 and 0.83 of 0.60 USD.
+agentspend: error: cannot decide: 1 record of writer in 2026-12 does not say which cache write price applies. Spend is between 0.53 and 0.83 of 0.60 USD, this call 0.05.
 ```
 
 From 80 percent of the cap on, by the higher figure, a warning goes to stderr.

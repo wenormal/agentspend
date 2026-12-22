@@ -221,17 +221,21 @@ def _room(spent: Decimal, cap: Decimal, estimate: Decimal, currency: str) -> str
 
 
 def _between(
-    low: Decimal, high: Decimal, cap: Decimal, currency: str
+    low: Decimal, high: Decimal, cap: Decimal, estimate: Decimal, currency: str
 ) -> str:
-    """The spend at the two cache write prices, against the cap."""
-    fine = _needs_fine(low, high, cap) or (
+    """The spend at the two cache write prices, against the cap.
+
+    A zero estimate is not mentioned.
+    """
+    fine = _needs_fine(low, high, cap, estimate) or (
         low.quantize(_CENT, rounding=ROUND_CEILING)
         == high.quantize(_CENT, rounding=ROUND_CEILING)
     )
     unit = _FINE if fine else _CENT
     lo = low.quantize(unit, rounding=ROUND_CEILING)
-    hi, c, _, _ = _rounded(high, cap, Decimal(0), unit)
-    return f"Spend is between {lo:,f} and {hi:,f} of {c:,f} {currency}."
+    hi, c, e, _ = _rounded(high, cap, estimate, unit)
+    call = f", this call {e:,f}" if estimate else ""
+    return f"Spend is between {lo:,f} and {hi:,f} of {c:,f} {currency}{call}."
 
 
 def check(
@@ -305,7 +309,7 @@ def check(
         allowed = None
         reason = one_line(
             f"{unsplit:,} {what} of {name} in {month} {does} not say which cache "
-            f"write price applies. {_between(spent, spent_high, cap, prices.currency)}"
+            f"write price applies. {_between(spent, spent_high, cap, estimate, prices.currency)}"
         )
     else:
         allowed, reason = True, _room(spent_high, cap, estimate, prices.currency)

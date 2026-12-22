@@ -107,3 +107,18 @@ def test_each_property_has_a_light_and_a_dark_value(tmp_path, name):
     write(tmp_path, [])
     text = page(tmp_path)
     assert len(re.findall(name + r":#[0-9a-f]{6}", text)) == 3  # light, dark, print
+
+
+def test_no_text_is_smaller_than_14_px(tmp_path):
+    for text in pages(tmp_path):
+        style = text.split("<style>")[1].split("</style>")[0]
+        given = re.findall(r"font-size:([^;}]*)", style)
+        assert given and all(re.fullmatch(r"[0-9]+px", size) for size in given)
+        short = re.findall(r"font:([0-9]+)px", style)
+        assert min(int(s.removesuffix("px")) for s in given + short) == 14
+        assert ".note{display:block;font-size:14px" in style
+        assert style.count(".note{") == 1
+        # A small tag is only used in a card figure, which has its own size.
+        assert ".fig small{font-size:16px}" in style
+        assert text.count("<small>") == len(re.findall(r'class="fig">[^<]*<small>', text))
+        assert "<sub>" not in text and "<sup>" not in text

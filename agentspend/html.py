@@ -113,26 +113,26 @@ clip-path:inset(50%);white-space:nowrap}
 .three th:first-child,.three td:first-child{padding-left:0}
 .three th:last-child,.three td:last-child{padding-right:0}
 .three tbody th{min-width:6.5em}
-.three .note{font-size:12px}
 @media (max-width:719.98px){
 th,td{padding:4px}
 th:first-child,td:first-child{padding-left:0}
 th:last-child,td:last-child{padding-right:0}
 tbody th{min-width:6.5em}
-.note{font-size:12px}
 }
 @media (min-width:720px){
 .cards{grid-template-columns:repeat(4,minmax(0,1fr))}
 .card .fig{font-size:32px}
 .plot{gap:2px}
+}
+@media (min-width:1000px){
 .cap{display:grid;column-gap:12px;align-items:baseline;
-grid-template-columns:minmax(0,14em) minmax(64px,1fr) minmax(0,20em) minmax(0,15em)}
+grid-template-columns:minmax(0,12em) minmax(64px,1fr) minmax(0,22em) minmax(0,15em)}
 .cap p{margin:0}
 .cap .track{align-self:center;margin:0}
 .cap .used{text-align:right;font-variant-numeric:tabular-nums}
 .cap .why,.cap .others{grid-column:1/-1;margin-top:4px}
 }
-@media (min-width:1000px){.three{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (min-width:1112px){.three{grid-template-columns:repeat(3,minmax(0,1fr))}}
 """
 
 _PRINT = (
@@ -222,7 +222,7 @@ def _spend_table(
             first += _track(share.replace("&lt;", ""))
         if group.spend is not None and group.unpriced_records:
             first += (f'<span class="note">{group.unpriced_records:,} '
-                      "with no price</span>")
+                      "unpriced</span>")
         body.append([first, amount, share, count])
     body.append([escape(cell) for cell in total])
     heads = [s.by.capitalize(), f"Spend ({_text(s.currency)})", "Share", "Records"]

@@ -335,7 +335,7 @@ def test_long_periods_and_share_notes(tmp_path):
     text = page(tmp_path)
     assert "The chart shows the last 92 days." in text
     assert text.count('<div class="d') == 92
-    assert '<span class="note">1 with no price</span>' in text
+    assert '<span class="note">1 unpriced</span>' in text
     write(tmp_path, records[:92])
     assert "last 92 days" not in page(tmp_path)
 
@@ -572,9 +572,15 @@ def test_layout_rules(tmp_path):
             f"{scope}tbody th{{min-width:6.5em}}",
         ):
             assert rule in rules
-    wide = style.split("@media (min-width:720px){")[1].split("\n}")[0]
-    assert ("grid-template-columns:minmax(0,14em) minmax(64px,1fr) "
-            "minmax(0,20em) minmax(0,15em)") in wide
+    middle = style.split("@media (min-width:720px){")[1].split("\n}")[0]
+    assert ".cards{" in middle and ".cap" not in middle
+    wide = style.split("@media (min-width:1000px){")[1].split("\n}")[0]
+    assert ".cap{display:grid" in wide and style.count(".cap{display:grid") == 1
+    assert ("grid-template-columns:minmax(0,12em) minmax(64px,1fr) "
+            "minmax(0,22em) minmax(0,15em)") in wide
+    assert ("@media (min-width:1112px){.three{grid-template-columns:"
+            "repeat(3,minmax(0,1fr))}}") in style
+    assert style.count("repeat(3,") == 1
     assert ".cap .used{text-align:right;font-variant-numeric:tabular-nums}" in wide
     assert ".cap .why,.cap .others{grid-column:1/-1" in wide
     assert ".tall{max-height:24rem" in style and ".days{max-height:15rem}" in style
